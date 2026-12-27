@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Veritabanı ve büyük SQL / arşiv dosyaları
+books.db
+books.db.tmp
+data/*.sql
+data/*.sql.gz
+data/*.rar
+data/*.zip
+data/*.7z
+config.json.tmp

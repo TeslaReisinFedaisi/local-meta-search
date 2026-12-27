@@ -1,0 +1,12 @@
+{
+  "book_mirrors": [
+    "https://libgen.li/ads.php?md5={md5}",
+    "https://libgen.gs/ads.php?md5={md5}",
+    "https://libgen.la/ads.php?md5={md5}",
+    "https://libgen.bz/ads.php?md5={md5}"
+  ],
+  "scihub_mirrors": [
+    "https://sci-hub.se/{doi}",
+    "https://libgen.li/index.php?req={doi}"
+  ]
+}

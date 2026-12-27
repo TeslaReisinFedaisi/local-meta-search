@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="tr" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Yerel Meta-Arama — Kitap &amp; Akademik Makale Motoru</title>
+  <link rel="stylesheet" href="/static/style.css?v=4" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sabit (Sticky) Üst Başlık + Arama Çubuğu -->
+    <header class="sticky-header">
+      <div class="header-row">
+        <div class="brand">
+          <div class="brand-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" />
+              <circle cx="13" cy="10" r="3" />
+              <path d="m16 13-1.2-1.2" />
+            </svg>
+          </div>
+          <div class="brand-text">
+            <h1>Yerel Meta-Arama</h1>
+            <div id="stats-pill" class="stats-inline" title="Yerel veritabanı durumu">
+              <span class="status-dot"></span>
+              <span id="stats-text">Veritabanı kontrol ediliyor...</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Sekmeler -->
+        <nav class="tabs" role="tablist" aria-label="Arama Kaynakları">
+          <button id="tab-books" class="tab-btn active" type="button" role="tab" aria-selected="true" data-tab="books">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"></path>
+            </svg>
+            <span>Kitaplar</span>
+          </button>
+
+          <button id="tab-papers" class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="papers">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M22 10v6M2 10l10-5 10 5-10 5z"></path>
+              <path d="M6 12v5c3 3 9 3 12 0v-5"></path>
+            </svg>
+            <span>Akademik Makaleler</span>
+          </button>
+        </nav>
+
+        <!-- Sağ Aksiyonlar -->
+        <div class="topbar-actions">
+          <button id="theme-toggle" class="icon-btn" type="button" title="Tema Değiştir (Karanlık / Aydınlık)" aria-label="Tema Değiştir">
+            <svg id="icon-sun" class="hidden" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="4"></circle>
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+            </svg>
+            <svg id="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
+            </svg>
+          </button>
+
+          <button id="open-settings-btn" class="btn btn-secondary" type="button">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3"></circle>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"></path>
+            </svg>
+            <span>Ayarlar</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Sabit Arama Satırı -->
+      <div class="header-search-wrap">
+        <form id="search-form" class="search-form" autocomplete="off">
+          <div class="search-input-wrap">
+            <svg class="search-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"></circle>
+              <path d="m21 21-4.3-4.3"></path>
+            </svg>
+            <input
+              id="search-input"
+              type="text"
+              placeholder="Kitap adı, yazar veya 32 karakter MD5 ara... (kısayol: /)"
+              aria-label="Arama terimi"
+            />
+            <button id="clear-search-btn" class="clear-btn hidden" type="button" title="Temizle" aria-label="Aramayı temizle">×</button>
+          </div>
+          <button id="search-submit-btn" class="btn btn-primary search-submit" type="submit">Ara</button>
+        </form>
+      </div>
+    </header>
+
+    <!-- Ana İçerik -->
+    <main class="container">
+      <!-- Kitaplar Filtre Çubuğu -->
+      <section id="book-filters" class="filter-card" aria-label="Gelişmiş Filtreler">
+        <div class="filter-grid">
+          <!-- Format -->
+          <div class="filter-field">
+            <label for="ext-select" class="field-label">Format</label>
+            <select id="ext-select" class="control-input">
+              <option value="all">Tüm Formatlar</option>
+              <option value="pdf">PDF</option>
+              <option value="epub">EPUB</option>
+              <option value="djvu">DJVU</option>
+              <option value="mobi">MOBI</option>
+              <option value="azw3">AZW3</option>
+            </select>
+          </div>
+
+          <!-- Dil -->
+          <div class="filter-field">
+            <label for="lang-select" class="field-label">Dil</label>
+            <select id="lang-select" class="control-input">
+              <option value="all">Tüm Diller</option>
+              <option value="Turkish">Türkçe (Turkish)</option>
+              <option value="English">İngilizce (English)</option>
+              <option value="German">Almanca (German)</option>
+              <option value="French">Fransızca (French)</option>
+              <option value="Russian">Rusça (Russian)</option>
+            </select>
+          </div>
+
+          <!-- Yıl Aralığı -->
+          <div class="filter-field filter-field-year">
+            <span class="field-label">Yayın Yılı</span>
+            <div class="year-range">
+              <input id="year-from" class="control-input year-input" type="number" min="1000" max="2030" placeholder="Min" aria-label="Başlangıç yılı" />
+              <span class="year-sep">–</span>
+              <input id="year-to" class="control-input year-input" type="number" min="1000" max="2030" placeholder="Max" aria-label="Bitiş yılı" />
+            </div>
+          </div>
+
+          <!-- Sıralama -->
+          <div class="filter-field">
+            <label for="sort-select" class="field-label">Sıralama</label>
+            <select id="sort-select" class="control-input">
+              <option value="relevance">Alaka Düzeyi</option>
+              <option value="year_desc">En Yeniye Göre</option>
+              <option value="year_asc">En Eskiye Göre</option>
+              <option value="size_asc">En Küçük Boyut</option>
+              <option value="size_desc">En Büyük Boyut</option>
+            </select>
+          </div>
+
+          <!-- Temizle -->
+          <div class="filter-field filter-field-clear">
+            <span class="field-label">&nbsp;</span>
+            <button id="reset-filters-btn" class="btn btn-ghost btn-clear-filters" type="button" disabled>
+              Filtreleri Temizle
+            </button>
+          </div>
+        </div>
+
+        <!-- Aktif Filtre Etiketleri -->
+        <div id="active-filters" class="active-filters hidden" aria-label="Aktif filtreler"></div>
+      </section>
+
+      <!-- Hata / Uyarı Banner'ı -->
+      <div id="error-banner" class="alert alert-error hidden" role="alert"></div>
+
+      <!-- Sonuç Özeti + Görünüm Seçici -->
+      <div id="results-toolbar" class="results-toolbar hidden">
+        <div class="results-meta">
+          <span id="results-count" class="results-count"></span>
+          <span id="results-timing" class="results-timing"></span>
+        </div>
+
+        <div id="view-toggle" class="view-toggle" role="group" aria-label="Görünüm modu">
+          <button id="view-card-btn" class="view-btn active" type="button" data-view="card" title="Kart Görünümü">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="3" width="7" height="7" rx="1"></rect>
+              <rect x="14" y="3" width="7" height="7" rx="1"></rect>
+              <rect x="3" y="14" width="7" height="7" rx="1"></rect>
+              <rect x="14" y="14" width="7" height="7" rx="1"></rect>
+            </svg>
+            <span>Kart</span>
+          </button>
+          <button id="view-table-btn" class="view-btn" type="button" data-view="table" title="Kompakt Tablo Görünümü">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="8" y1="6" x2="21" y2="6"></line>
+              <line x1="8" y1="12" x2="21" y2="12"></line>
+              <line x1="8" y1="18" x2="21" y2="18"></line>
+              <line x1="3" y1="6" x2="3.01" y2="6"></line>
+              <line x1="3" y1="12" x2="3.01" y2="12"></line>
+              <line x1="3" y1="18" x2="3.01" y2="18"></line>
+            </svg>
+            <span>Liste</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Sonuç Alanı -->
+      <section id="results-container" class="results-list" aria-live="polite"></section>
+
+      <!-- Sayfalama -->
+      <nav id="pagination" class="pagination hidden" aria-label="Sayfalama"></nav>
+    </main>
+
+    <!-- Alt Bilgi -->
+    <footer class="footer">
+      <span>Tamamen yerel · SQLite FTS5 &amp; OpenAlex ·</span>
+      <a href="/docs" target="_blank" rel="noopener noreferrer">FastAPI Docs (/docs)</a>
+    </footer>
+  </div>
+
+  <!-- Ayna Ayarları Modalı -->
+  <div id="settings-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="settings-title">Ayna (Mirror) Ayarları</h2>
+          <p class="modal-subtitle">Alan adları değiştiğinde URL şablonlarını buradan kolayca güncelleyip test edebilirsiniz.</p>
+        </div>
+        <button id="close-settings-btn" class="icon-btn" type="button" aria-label="Kapat">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <div id="modal-error" class="alert alert-error hidden"></div>
+
+        <!-- Kitap Aynaları -->
+        <div class="mirror-section">
+          <div class="mirror-section-header">
+            <div>
+              <h3>Kitap İndirme Aynaları</h3>
+              <p class="help-text">İlk satır birincil indirme butonu olur. <code>{md5}</code> kullanın (örn: <code>https://libgen.li/ads.php?md5={md5}</code>)</p>
+            </div>
+            <button id="add-book-mirror-btn" class="btn btn-sm btn-secondary" type="button">+ Ayna Ekle</button>
+          </div>
+          <div id="book-mirrors-list" class="mirror-inputs"></div>
+        </div>
+
+        <!-- Sci-Hub Aynaları -->
+        <div class="mirror-section">
+          <div class="mirror-section-header">
+            <div>
+              <h3>Sci-Hub / Makale Aynaları</h3>
+              <p class="help-text">URL içine <code>{doi}</code> yerleştirin (örn: <code>https://sci-hub.se/{doi}</code>)</p>
+            </div>
+            <button id="add-scihub-mirror-btn" class="btn btn-sm btn-secondary" type="button">+ Ayna Ekle</button>
+          </div>
+          <div id="scihub-mirrors-list" class="mirror-inputs"></div>
+        </div>
+      </div>
+
+      <div class="modal-footer modal-footer-between">
+        <button id="check-mirrors-btn" class="btn btn-secondary" type="button">Aynaları Test Et</button>
+        <div class="modal-footer-actions">
+          <button id="cancel-settings-btn" class="btn btn-secondary" type="button">İptal</button>
+          <button id="save-settings-btn" class="btn btn-primary" type="button">Kaydet (config.json)</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Bildirim (Toast) -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="/static/app.js?v=4"></script>
+</body>
+</html>
