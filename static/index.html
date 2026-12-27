@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Yerel Meta-Arama — Kitap &amp; Akademik Makale Motoru</title>
-  <link rel="stylesheet" href="/static/style.css?v=4" />
+  <link rel="stylesheet" href="/static/style.css?v=6" />
 </head>
 <body>
   <div class="app-shell">
@@ -94,6 +94,18 @@
       <!-- Kitaplar Filtre Çubuğu -->
       <section id="book-filters" class="filter-card" aria-label="Gelişmiş Filtreler">
         <div class="filter-grid">
+          <!-- Kaynak -->
+          <div class="filter-field">
+            <label for="source-select" class="field-label">Kaynak</label>
+            <select id="source-select" class="control-input">
+              <option value="all">Tümü (Çoklu Kaynak)</option>
+              <option value="libgen_nonfiction">LibGen</option>
+              <option value="libgen_fiction">LibGen Fiction</option>
+              <option value="gutenberg">Gutenberg (Canlı)</option>
+              <option value="archive">Internet Archive (Canlı)</option>
+            </select>
+          </div>
+
           <!-- Format -->
           <div class="filter-field">
             <label for="ext-select" class="field-label">Format</label>
@@ -255,6 +267,6 @@
   <!-- Bildirim (Toast) -->
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=4"></script>
+  <script src="/static/app.js?v=6"></script>
 </body>
 </html>

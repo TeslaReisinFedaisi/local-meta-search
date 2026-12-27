@@ -1,6 +1,6 @@
 # Yerel Mini Kitap ve Makale Arama Motoru (Local Meta-Search App)
 
-Bilgisayarınızda minimum disk alanı kullanarak (kitap dosyalarının kendisini indirmeden, yalnızca **metadata** üzerinden) milyonlarca kayıt arasında milisaniyeler içinde yerel kitap araması ve **OpenAlex API** üzerinden canlı akademik makale araması yapabilen, tamamen yerel (`localhost`) ve açık kaynaklı web uygulaması.
+Bilgisayarınızda minimum disk alanı kullanarak (kitap dosyalarının kendisini indirmeden, yalnızca **metadata** üzerinden) milyonlarca kayıt arasında milisaniyeler içinde çoklu kaynaklı kitap araması ve **OpenAlex API** üzerinden canlı akademik makale araması yapabilen, tamamen yerel (`localhost`) ve açık kaynaklı web uygulaması.
 
 > **Ücretsiz ve Açık Kullanım:** Bu proje **MIT Lisansı** ile tamamen **ücretsiz** ve herkese açık olarak sunulmaktadır. Projeyi kendi bilgisayarınızda çalıştırabilir, kopyalayabilir ve dilediğiniz gibi geliştirebilirsiniz.
 
@@ -9,7 +9,7 @@ Bilgisayarınızda minimum disk alanı kullanarak (kitap dosyalarının kendisin
 ## Yapay Zekâ (AI) Şeffaflık Beyanı ve Sorumluluk Reddi
 
 * **Yapay Zekâ ile Hazırlanmıştır:** Bu web uygulamasının backend/frontend yazılım kodu, arayüz tasarımı ve dokümantasyonu **yapay zekâ (AI)** desteğiyle hazırlanmıştır.
-* **Yalnızca Metadata İndeksleme:** Bu uygulama herhangi bir kitap, PDF veya telifli eser dosyası **barındırmaz, depolamaz veya dağıtmaz**. Yerel SQLite veritabanı yalnızca bibliyografik üst verileri (başlık, yazar, yıl, dil, format, boyut, MD5) indeksler; akademik makale sekmesi ise açık bibliyografik API olan **OpenAlex** üzerinden canlı arama yapar.
+* **Yalnızca Metadata İndeksleme:** Bu uygulama herhangi bir kitap, PDF veya telifli eser dosyası **barındırmaz, depolamaz veya dağıtmaz**. Yerel SQLite veritabanı yalnızca bibliyografik üst verileri (başlık, yazar, yıl, dil, format, boyut, MD5, kaynak) indeksler; canlı sekmeler ise açık bibliyografik API'ler (**OpenAlex**, **Gutendex / Project Gutenberg**, **Internet Archive**) üzerinden arama yapar.
 * **Sorumluluk Reddi:** `config.json` ve **Ayarlar** ekranı üzerinden yapılandırılan tüm harici ayna (mirror) adreslerinin seçimi, kullanımı ve ilgili ülkedeki telif hakları ile yerel mevzuata uygunluk sorumluluğu **tamamen kullanıcıya aittir**. Yazılımın kullanımı, harici bağlantılar veya veri doğruluğu konusunda hiçbir hukuki ya da teknik sorumluluk kabul edilmemektedir.
 * **Hata ve Öneri Bildirimi:** Karşılaştığınız hata, eksik veya geliştirme önerilerini [GitHub Issues](https://github.com/TeslaReisinFedaisi/local-meta-search/issues) üzerinden paylaşabilirsiniz.
 
@@ -17,13 +17,15 @@ Bilgisayarınızda minimum disk alanı kullanarak (kitap dosyalarının kendisin
 
 ## Özellikler
 
-- **SQLite + FTS5 Tam Metin Araması:** Harici veritabanı sunucusu gerektirmez; `external content` FTS5 (`unicode61 remove_diacritics 2`) indeksi ile 3,7 milyondan fazla kitap kaydı içinde milisaniyeler içinde arama yapar.
-- **Yüksek Hızlı Streaming Aktarım (`import_libgen.py`):** GB boyutundaki `libgen_compact.sql` MySQL dökümlerini RAM'e tek seferde yüklemeden satır satır okuyarak aktarır; hızlı deneme için `--sample` test modu içerir.
-- **Gelişmiş Filtreleme ve Sıralama:** Format (`PDF`, `EPUB`, `DJVU`, `MOBI`, `AZW3`), esnek dil eşleştirmesi (`Turkish`, `English`, `German`, `French`, `Russian` vb.), yayın yılı aralığı (`Min–Max`) ve 5 farklı sıralama (`Alaka Düzeyi`, `En Yeni`, `En Eski`, `En Küçük Boyut`, `En Büyük Boyut`).
-- **Canlı Akademik Makale Araması (OpenAlex):** Temizlenmiş saf DOI (`10.xxxx/...`), öncelikli **Açık Erişim PDF (Doğrudan İndir)** butonu, **Google Scholar'da PDF Ara** kısayolu ve 2021 sonrası makaleler için Sci-Hub uyarı ipucu.
-- **Ayarlanabilir Ayna Yönetimi & Canlı Durum Kontrolü:** `config.json` adresleri arayüzdeki **Ayarlar** penceresinden düzenlenebilir ve **"Aynaları Test Et"** (`/api/mirrors/check`) butonuyla mevcut ağınızdan erişilebilirlikleri anında kontrol edilebilir.
-- **Modern Koyu/Aydınlık Arayüz (Sıfır Build Süreci):** Node.js veya React derlemesi gerektirmez; FastAPI, **Kart** ve **Kompakt Liste (Tablo)** görünümleri sunan saf HTML5 + CSS + Vanilla JS arayüzünü doğrudan servis eder.
-- **Güvenli Sorgular:** Tüm SQL sorguları parametreli (`prepared statements`) çalışır ve FTS5 özel karakterleri güvenli biçimde temizlenir.
+- **Çoklu Kaynak (Multi-Source) Arama:**
+  - **Yerel SQLite + FTS5:** `LibGen` (Non-Fiction) ve `LibGen Fiction` (Roman/Edebiyat) koleksiyonlarını tek bir `books.db` içinde `source` etiketiyle birlikte indeksler (7,2M+ kitapta milisaniyeler içinde arama).
+  - **Canlı Açık Erişim API'leri (Sıfır Disk Alanı):** **Gutendex (Project Gutenberg)** ve **Internet Archive** üzerinden 4 sn zaman aşımı korumasıyla paralel canlı arama.
+  - **Canlı Akademik Makale Araması (OpenAlex):** Temizlenmiş saf DOI (`10.xxxx/...`), öncelikli yeşil **Açık Erişim PDF (Doğrudan İndir)** butonu, **Google Scholar'da PDF Ara** kısayolu ve 2021+ makaleler için Sci-Hub uyarı ipucu.
+- **Yüksek Hızlı Streaming Aktarıcılar (`import_libgen.py` & `import_fiction.py`):** GB boyutundaki MySQL dökümlerini RAM'e yüklemeden satır satır aktarır. `import_libgen.py`, veritabanında `libgen_fiction` kayıtları varsa onları **silmeden** yalnızca `libgen_nonfiction` sürümünü günceller.
+- **Akıllı Ayna Yönetimi & Otomatik Yedekleme (`/api/download/{md5}` & `/api/mirrors/check`):**
+  - 10 dakikalık TTL önbellekli akıllı yönlendirme, çalışan en hızlı aynayı seçer; 404/5xx/zaman aşımı durumunda sıradaki aynaya geçer; arka plan ISS engeli varsa tarayıcıdaki VPN/bağlantı üzerinden açılması için ilk aynaya doğrudan `302` yönlendirmesi yapar.
+  - **Ayarlar → Aynaları Test Et** gerçek bir MD5 ile tam indirme yolunu test ederek sahte/404 dönen siteleri anında ayıklar.
+- **Gelişmiş Filtreleme, Sıralama ve Modern Koyu Arayüz:** Kaynak, Format (`PDF`, `EPUB`, `DJVU`, `MOBI`, `AZW3`), esnek Dil (`Turkish`, `English`, `German`, `French`, `Russian` vb.), Yayın Yılı aralığı (`Min–Max`), 5 sıralama seçeneği, **Kart / Kompakt Liste** görünüm geçişi ve numaralı sayfalama.
 
 ---
 
@@ -31,13 +33,14 @@ Bilgisayarınızda minimum disk alanı kullanarak (kitap dosyalarının kendisin
 
 ```text
 local-meta-search/
-├── app.py               # FastAPI backend, FTS5 arama, OpenAlex ve ayna sağlık kontrolü
-├── import_libgen.py     # Streaming MySQL dump -> SQLite + FTS5 dönüştürücü (--sample destekli)
+├── app.py               # FastAPI backend (FTS5, OpenAlex, Gutendex, Archive.org, Smart Redirect)
+├── import_libgen.py     # Streaming Non-Fiction SQL -> SQLite + FTS5 aktarıcı (--sample & koruma modu)
+├── import_fiction.py    # Streaming LibGen Fiction SQL -> mevcut books.db aktarıcı
 ├── config.json          # Özelleştirilebilir kitap ve makale ayna URL şablonları
 ├── requirements.txt     # Python bağımlılıkları (fastapi, uvicorn, httpx)
 ├── LICENSE              # MIT Lisansı
-├── README.md            # Kurulum, kullanım ve sorumluluk beyanı
-├── data/                # libgen_compact.sql dosyasını koyacağınız klasör (git'e eklenmez)
+├── README.md            # Kurulum, metadata kaynak rehberi ve sorumluluk beyanı
+├── data/                # İndirilen .sql dump dosyalarının geçici konumu (git'e eklenmez)
 └── static/
     ├── index.html       # Tek sayfalık web arayüzü
     ├── style.css        # Modern koyu/aydınlık tema & responsive özel CSS
@@ -51,7 +54,7 @@ local-meta-search/
 ### Gereksinimler
 - **Python 3.10+** (SQLite FTS5 desteği standart Python kurulumunda yer alır)
 
-### 1. Depoyu Klonlayın ve Sanal Ortam Oluşturun
+### 1. Depoyu Klonlayın ve Bağımlılıkları Kurun
 
 **Windows (PowerShell):**
 ```powershell
@@ -71,29 +74,51 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-### 2. Veritabanını (`books.db`) Oluşturun
+---
 
-#### Seçenek A: Hızlı Test Modu (`--sample`)
-30 adet örnek kitap (Türkçe ve İngilizce) içeren küçük bir test veritabanı oluşturmak için:
+## Veritabanı (Metadata) Dosyaları Nereden İndirilir ve Nasıl Kullanılır?
+
+Bu depoda büyük veritabanı dosyaları (`books.db`, `.sql`) yer almaz. Kendi yerel arama indeksinizi oluşturmak için 3 seçeneğiniz vardır:
+
+### Seçenek A: Hızlı Test Modu (`--sample`)
+Hiçbir büyük dosya indirmeden 30 örnek kitapla (Türkçe & İngilizce) hemen denemek için:
 ```bash
 python import_libgen.py --sample
 ```
+*(Ayrıca hiç veritabanı oluşturmasanız bile **Gutenberg (Canlı)**, **Internet Archive (Canlı)** ve **Akademik Makaleler (OpenAlex)** kaynakları doğrudan çalışır.)*
 
-#### Seçenek B: Gerçek `libgen_compact.sql` Dökümünü Aktarma
-1. `libgen_compact.sql` (MySQL dump) dosyasını `data/` klasörüne koyun (`data/libgen_compact.sql`).
-2. Dönüştürücü scripti çalıştırın:
-```bash
-python import_libgen.py
-```
+### Seçenek B: Hazır SQL Metadata Dökümleri (Internet Archive — En Kolay Yol)
+`import_libgen.py` ve `import_fiction.py` scriptleri doğrudan LibGen MySQL metadata dökümleriyle çalışır. Güncel metadata anlık görüntülerini **Internet Archive** üzerinden indirebilirsiniz (ör. [libgen-20250603](https://archive.org/details/libgen-20250603)):
 
-İsteğe bağlı CLI parametreleri:
-```bash
-python import_libgen.py --input data/libgen_compact.sql --db books.db --batch-size 50000
-```
+1. **LibGen Non-Fiction (4,5M+ kitap):**
+   - `libgen_compact_2025-06-03.rar` (~506 MB) arşivini indirip içindeki `libgen_compact.sql` dosyasını `data/` klasörüne çıkarın (`data/libgen_compact.sql`).
+   - Aktarımı başlatın:
+     ```bash
+     python import_libgen.py --table updated
+     ```
+2. **LibGen Fiction / Roman-Edebiyat (2,6M+ kitap — opsiyonel):**
+   - `fiction_2025-06-03.rar` (veya `fiction_2023-05-13.rar`) arşivini indirip içindeki `fiction.sql` dosyasını `data/` klasörüne çıkarın (`data/fiction.sql`).
+   - Mevcut Non-Fiction kayıtlarını silmeden Fiction verilerini ekleyin:
+     ```bash
+     python import_fiction.py
+     ```
+3. **Disk Temizliği:** Aktarım tamamlanıp doğrulandıktan sonra `data/` içindeki geçici `.rar` ve `.sql` dosyalarını silebilirsiniz; uygulama çalışırken yalnızca `books.db` dosyasını kullanır.
 
-> Script yalnızca `id`, `title`, `author`, `year`, `language`, `extension`, okunabilir `filesize` ve `md5` alanlarını ayıklar, ardından `title` ve `author` üzerinde FTS5 indeksini oluşturur.
+### Seçenek C: Genişletilmiş Metadata Torrent & Magnet Koleksiyonları
+Daha kapsamlı ve güncel **yalnızca metadata (üst veri)** koleksiyonları (Z-Library `zlib3_records`, Internet Archive `ia2_records`, `upload_records`, Google Books, Goodreads, Nexus/STC akademik kayıtları vb.) için örnek magnet bağlantılarının derlendiği şu açık kaynaklı rehberi inceleyebilirsiniz:
 
-### 3. Uygulamayı Başlatın
+- **Metadata Torrent / Magnet Listesi:** [hunterchen7/annas-archive-mcp — `torrents.md`](https://github.com/hunterchen7/annas-archive-mcp/blob/main/torrents.md)
+
+**Nasıl Kullanılır?**
+1. Yukarıdaki `torrents.md` sayfasındaki tablodan ilgilendiğiniz koleksiyonun `magnet:?xt=...` bağlantısını kopyalayın.
+2. Açık kaynaklı bir BitTorrent istemcisi (ör. [qBittorrent](https://www.qbittorrent.org/) veya [Transmission](https://transmissionbt.com/)) ile magnet bağlantısını açarak yalnızca metadata arşivini bilgisayarınıza indirin.
+3. İndirdiğiniz LibGen SQL dökümlerini `data/` klasörüne çıkarıp `python import_libgen.py` veya `python import_fiction.py` ile `books.db` veritabanına aktarın. *(Not: Anna's Archive `.jsonl.seekable.zst` biçimindeki koleksiyonlar `zstd` ile açılıp aynı 8 sütunlu `books` SQLite şemasına dönüştürülerek eklenebilir.)*
+
+> **Teşekkür:** Güncel metadata torrent ve magnet listesini derleyip açık kaynak topluluğuyla paylaştığı için **[@hunterchen7](https://github.com/hunterchen7)**'a ([annas-archive-mcp](https://github.com/hunterchen7/annas-archive-mcp)) teşekkür ederiz!
+
+---
+
+## Uygulamayı Başlatma
 
 ```bash
 uvicorn app:app --host 127.0.0.1 --port 8000
@@ -111,7 +136,7 @@ Tarayıcınızdan açın:
 
 ## Ayna (Mirror) Ayarları (`config.json`)
 
-İndirme alan adları zamanla değişebildiği için adresler koda gömülmez. Proje kök dizinindeki `config.json` dosyasını veya arayüzün sağ üstündeki **Ayarlar** butonunu kullanarak düzenleyebilir, **Aynaları Test Et** ile ağ erişimini kontrol edebilirsiniz:
+İndirme alan adları zamanla değişebildiği için adresler koda gömülmez. Proje kök dizinindeki `config.json` dosyasını veya arayüzün sağ üstündeki **Ayarlar** butonunu kullanarak düzenleyebilir, **Aynaları Test Et** ile tam indirme yollarını kontrol edebilirsiniz:
 
 ```json
 {
@@ -119,11 +144,12 @@ Tarayıcınızdan açın:
     "https://libgen.li/ads.php?md5={md5}",
     "https://libgen.gs/ads.php?md5={md5}",
     "https://libgen.la/ads.php?md5={md5}",
-    "https://libgen.bz/ads.php?md5={md5}"
+    "https://libgen.bz/ads.php?md5={md5}",
+    "https://annas-archive.li/md5/{md5}",
+    "https://annas-archive.org/md5/{md5}"
   ],
   "scihub_mirrors": [
-    "https://sci-hub.se/{doi}",
-    "https://libgen.li/index.php?req={doi}"
+    "https://sci-hub.se/{doi}"
   ]
 }
 ```
@@ -134,12 +160,13 @@ Tarayıcınızdan açın:
 
 | Metot | Yol | Açıklama |
 | :--- | :--- | :--- |
-| `GET` | `/api/books/search?q=...&ext=...&lang=...&year_from=...&year_to=...&sort=...&page=1` | SQLite FTS5 kitap araması (filtreleme, sıralama, 25'li sayfalama, MD5 araması) |
+| `GET` | `/api/books/search?q=...&source=...&ext=...&lang=...&year_from=...&year_to=...&sort=...&page=1` | Çoklu kaynaklı kitap araması (yerel FTS5 + canlı Gutenberg & Internet Archive) |
+| `GET` | `/api/download/{md5}` | 10 dk TTL önbellekli akıllı ayna yönlendirmesi (otomatik yedek geçişli `302`) |
 | `GET` | `/api/papers/search?q=...&page=1` | OpenAlex API üzerinden canlı akademik makale araması (temiz DOI + Açık Erişim PDF) |
 | `GET` | `/api/config` | Mevcut `config.json` ayna ayarlarını döndürür |
-| `POST` | `/api/config` | `config.json` ayna ayarlarını doğrular ve kaydeder |
-| `GET` | `/api/mirrors/check` | Yapılandırılmış aynaların erişilebilirlik durumunu paralel olarak test eder |
-| `GET` | `/api/stats` | Toplam kitap sayısını, DB boyutunu ve mevcut dil/format listesini döndürür |
+| `POST` | `/api/config` | `config.json` ayna ayarlarını doğrular, kaydeder ve ayna önbelleğini sıfırlar |
+| `GET` | `/api/mirrors/check` | Gerçek MD5/DOI yerleştirerek tüm ayna şablonlarının tam indirme yolunu test eder |
+| `GET` | `/api/stats` | Toplam kitap sayısını, kaynak dağılımını, DB boyutunu ve dil/format listesini döndürür |
 
 ---
 

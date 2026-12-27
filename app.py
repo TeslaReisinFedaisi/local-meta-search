@@ -18,7 +18,7 @@ from urllib.parse import quote, urlparse
 
 import httpx
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -29,6 +29,9 @@ STATIC_DIR = BASE_DIR / "static"
 
 PER_PAGE = 25
 OPENALEX_WORKS_URL = "https://api.openalex.org/works"
+GUTENDEX_BOOKS_URL = "https://gutendex.com/books/"
+ARCHIVE_SEARCH_URL = "https://archive.org/advancedsearch.php"
+LIVE_API_TIMEOUT = 4.0
 OPENALEX_HEADERS = {
     "User-Agent": "LocalMetaSearch/1.0 (http://localhost:8000; open-source-local-client)",
     "Accept": "application/json",
@@ -40,10 +43,11 @@ DEFAULT_CONFIG: Dict[str, List[str]] = {
         "https://libgen.gs/ads.php?md5={md5}",
         "https://libgen.la/ads.php?md5={md5}",
         "https://libgen.bz/ads.php?md5={md5}",
+        "https://annas-archive.li/md5/{md5}",
+        "https://annas-archive.org/md5/{md5}",
     ],
     "scihub_mirrors": [
         "https://sci-hub.se/{doi}",
-        "https://libgen.li/index.php?req={doi}",
     ],
 }
 
@@ -89,9 +93,59 @@ SIZE_BYTES_SQL = (
 )
 
 ALLOWED_SORTS = {"relevance", "year_desc", "year_asc", "size_asc", "size_desc"}
+ALLOWED_SOURCES = {"all", "libgen_nonfiction", "libgen_fiction", "gutenberg", "archive"}
+
+ISO_TO_LANG = {
+    "en": "English",
+    "tr": "Turkish",
+    "de": "German",
+    "fr": "French",
+    "ru": "Russian",
+    "es": "Spanish",
+    "it": "Italian",
+    "pt": "Portuguese",
+    "ar": "Arabic",
+    "zh": "Chinese",
+    "nl": "Dutch",
+    "pl": "Polish",
+    "la": "Latin",
+    "el": "Greek",
+}
+
+LANG_TO_ISO = {
+    "english": "en",
+    "en": "en",
+    "turkish": "tr",
+    "tr": "tr",
+    "türkçe": "tr",
+    "turkce": "tr",
+    "german": "de",
+    "de": "de",
+    "french": "fr",
+    "fr": "fr",
+    "russian": "ru",
+    "ru": "ru",
+    "spanish": "es",
+    "es": "es",
+    "italian": "it",
+    "it": "it",
+    "portuguese": "pt",
+    "arabic": "ar",
+    "chinese": "zh",
+}
+
+ARCHIVE_LUCENE_SPECIAL_RE = re.compile(r'[+\-&|!(){}\[\]^"~*?:\\/]')
 
 # /api/stats için dosya (mtime, size) tabanlı hafif bellek önbelleği
 _stats_cache: Dict[str, Any] = {"key": None, "data": None}
+
+# Akıllı ayna yönlendirmesi için 10 dakikalık (600 sn) sağlık önbelleği
+MIRROR_CACHE_TTL = 600.0
+_mirror_health_cache: Dict[str, Any] = {
+    "checked_at": 0.0,
+    "book_mirrors": [],
+    "scihub_mirrors": [],
+}
 
 
 class MirrorConfig(BaseModel):
@@ -252,9 +306,243 @@ def extract_oa_pdf_url(work: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+def db_has_source_column(conn: sqlite3.Connection) -> bool:
+    """books tablosunda source sütununun bulunup bulunmadığını kontrol eder."""
+    cols = {row[1].lower() for row in conn.execute("PRAGMA table_info(books)").fetchall()}
+    return "source" in cols
+
+
+def _first_str(value: Any, default: str = "") -> str:
+    """Dize veya liste biçimindeki API alanından tekil metin çıkarır."""
+    if value is None:
+        return default
+    if isinstance(value, list):
+        cleaned = [str(v).strip() for v in value if v is not None and str(v).strip()]
+        return ", ".join(cleaned[:3]) if cleaned else default
+    text = str(value).strip()
+    return text or default
+
+
+async def fetch_gutendex_books(
+    q: str,
+    ext: str = "",
+    lang: str = "",
+    limit: int = 5,
+    page: int = 1,
+) -> Dict[str, Any]:
+    """
+    Gutendex (Project Gutenberg) API'sinden canlı açık erişim kitapları çeker.
+    4 saniye zaman aşımı uygular; hata durumunda yerel aramayı engellemeden boş döner.
+    """
+    q_clean = q.strip()
+    if not q_clean:
+        return {"items": [], "total": 0}
+
+    # Format filtresi epub/pdf dışında bir değerse Gutenberg'de eşleşme olmaz
+    if ext and ext not in ("all", "tümü", "tumu", "epub", "pdf"):
+        return {"items": [], "total": 0}
+
+    params: Dict[str, Any] = {"search": q_clean}
+    if page > 1:
+        params["page"] = page
+    if lang and lang.lower() not in ("all", "tümü", "tumu"):
+        iso = LANG_TO_ISO.get(lang.lower())
+        if iso:
+            params["languages"] = iso
+
+    try:
+        async with httpx.AsyncClient(
+            timeout=LIVE_API_TIMEOUT,
+            follow_redirects=True,
+            headers=OPENALEX_HEADERS,
+        ) as client:
+            resp = await client.get(GUTENDEX_BOOKS_URL, params=params)
+        if resp.status_code != 200:
+            return {"items": [], "total": 0}
+        payload = resp.json()
+    except Exception:
+        return {"items": [], "total": 0}
+
+    total = int(payload.get("count") or 0)
+    results = payload.get("results") or []
+    items: List[Dict[str, Any]] = []
+
+    for book in results:
+        if len(items) >= limit:
+            break
+        if not isinstance(book, dict):
+            continue
+
+        book_id = book.get("id")
+        title = str(book.get("title") or "").strip()
+        if not title:
+            continue
+
+        authors_raw = book.get("authors") or []
+        author_names = [
+            str(a.get("name")).strip()
+            for a in authors_raw
+            if isinstance(a, dict) and a.get("name")
+        ]
+        author = ", ".join(author_names[:3]) if author_names else "Bilinmeyen Yazar"
+
+        langs_raw = book.get("languages") or []
+        lang_labels = [ISO_TO_LANG.get(str(c).lower(), str(c).upper()) for c in langs_raw if c]
+        language = ", ".join(lang_labels[:2]) if lang_labels else "English"
+
+        formats = book.get("formats") or {}
+        epub_url = None
+        pdf_url = None
+        html_url = None
+        if isinstance(formats, dict):
+            for mime, url in formats.items():
+                if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+                    continue
+                mime_l = mime.lower()
+                if "application/epub+zip" in mime_l and not epub_url:
+                    epub_url = url
+                elif "application/pdf" in mime_l and not pdf_url:
+                    pdf_url = url
+                elif "text/html" in mime_l and not html_url:
+                    html_url = url
+
+        # İstenen format filtresine göre kontrol et
+        if ext == "epub" and not epub_url:
+            continue
+        if ext == "pdf" and not pdf_url:
+            continue
+
+        extra_links: List[Dict[str, str]] = []
+        if epub_url:
+            extra_links.append({"label": "EPUB İndir", "url": epub_url})
+        if pdf_url:
+            extra_links.append({"label": "PDF İndir", "url": pdf_url})
+        if html_url:
+            extra_links.append({"label": "Çevrimiçi Oku", "url": html_url})
+
+        fallback_url = f"https://www.gutenberg.org/ebooks/{book_id}" if book_id else None
+        if ext == "pdf" and pdf_url:
+            chosen_ext, direct_url = "pdf", pdf_url
+        elif epub_url:
+            chosen_ext, direct_url = "epub", epub_url
+        elif pdf_url:
+            chosen_ext, direct_url = "pdf", pdf_url
+        else:
+            chosen_ext, direct_url = "html", html_url or fallback_url
+
+        if not direct_url:
+            continue
+
+        items.append(
+            {
+                "id": f"gutenberg-{book_id}",
+                "title": title,
+                "author": author,
+                "year": "",
+                "language": language,
+                "extension": chosen_ext,
+                "filesize": "Açık Erişim",
+                "md5": "",
+                "source": "gutenberg",
+                "direct_url": direct_url,
+                "extra_links": extra_links,
+            }
+        )
+
+    return {"items": items, "total": total}
+
+
+async def fetch_internet_archive_books(
+    q: str,
+    lang: str = "",
+    year_from: Optional[int] = None,
+    year_to: Optional[int] = None,
+    limit: int = 10,
+    page: int = 1,
+) -> Dict[str, Any]:
+    """
+    Internet Archive Advanced Search API üzerinden canlı metin/kitap araması yapar.
+    4 saniye zaman aşımı uygular; hata durumunda yerel aramayı engellemeden boş döner.
+    """
+    q_clean = ARCHIVE_LUCENE_SPECIAL_RE.sub(" ", q.strip()).strip()
+    if not q_clean:
+        return {"items": [], "total": 0}
+
+    query_parts = [f"title:({q_clean})", "mediatype:(texts)"]
+    if lang and lang.lower() not in ("all", "tümü", "tumu"):
+        safe_lang = ARCHIVE_LUCENE_SPECIAL_RE.sub("", lang.strip())
+        if safe_lang:
+            query_parts.append(f"language:({safe_lang})")
+    if year_from is not None or year_to is not None:
+        y_start = year_from if year_from is not None else 1000
+        y_end = year_to if year_to is not None else 2100
+        query_parts.append(f"year:[{y_start} TO {y_end}]")
+
+    params: List[tuple[str, Any]] = [
+        ("q", " AND ".join(query_parts)),
+        ("fl[]", "identifier"),
+        ("fl[]", "title"),
+        ("fl[]", "creator"),
+        ("fl[]", "year"),
+        ("fl[]", "language"),
+        ("rows", str(limit)),
+        ("page", str(page)),
+        ("output", "json"),
+    ]
+
+    try:
+        async with httpx.AsyncClient(
+            timeout=LIVE_API_TIMEOUT,
+            follow_redirects=True,
+            headers=OPENALEX_HEADERS,
+        ) as client:
+            resp = await client.get(ARCHIVE_SEARCH_URL, params=params)
+        if resp.status_code != 200:
+            return {"items": [], "total": 0}
+        payload = resp.json()
+    except Exception:
+        return {"items": [], "total": 0}
+
+    response_obj = payload.get("response") or {}
+    total = int(response_obj.get("numFound") or 0)
+    docs = response_obj.get("docs") or []
+
+    items: List[Dict[str, Any]] = []
+    for doc in docs:
+        if not isinstance(doc, dict):
+            continue
+        identifier = str(doc.get("identifier") or "").strip()
+        title = _first_str(doc.get("title"))
+        if not identifier or not title:
+            continue
+
+        author = _first_str(doc.get("creator"), "Bilinmeyen Yazar")
+        year = _first_str(doc.get("year"))
+        language = _first_str(doc.get("language"), "Bilinmiyor")
+        details_url = f"https://archive.org/details/{quote(identifier, safe='-_')}"
+
+        items.append(
+            {
+                "id": f"archive-{identifier}",
+                "title": title,
+                "author": author,
+                "year": year,
+                "language": language,
+                "extension": "web",
+                "filesize": "Çevrimiçi / PDF",
+                "md5": "",
+                "source": "archive",
+                "direct_url": details_url,
+                "extra_links": [{"label": "Archive.org'da Oku / İndir", "url": details_url}],
+            }
+        )
+
+    return {"items": items, "total": total}
+
+
 @app.get("/api/stats")
 def get_stats() -> Dict[str, Any]:
-    """Veritabanındaki toplam kitap sayısını ve mevcut filtre seçeneklerini döndürür."""
+    """Veritabanındaki toplam kitap sayısını, kaynak dağılımını ve mevcut filtre seçeneklerini döndürür."""
     if not DB_PATH.exists():
         _stats_cache["key"] = None
         _stats_cache["data"] = None
@@ -264,6 +552,7 @@ def get_stats() -> Dict[str, Any]:
             "db_size": "0 B",
             "extensions": [],
             "languages": [],
+            "sources": {},
         }
 
     stat = DB_PATH.stat()
@@ -280,6 +569,7 @@ def get_stats() -> Dict[str, Any]:
             "db_size": "0 B",
             "extensions": [],
             "languages": [],
+            "sources": {},
         }
 
     try:
@@ -295,12 +585,22 @@ def get_stats() -> Dict[str, Any]:
             "WHERE language != '' GROUP BY language ORDER BY cnt DESC LIMIT 40"
         ).fetchall()
 
+        sources: Dict[str, int] = {}
+        if db_has_source_column(conn):
+            src_rows = conn.execute(
+                "SELECT source, COUNT(*) AS cnt FROM books GROUP BY source"
+            ).fetchall()
+            sources = {str(r["source"]): int(r["cnt"]) for r in src_rows}
+        else:
+            sources = {"libgen_nonfiction": total_books}
+
         result = {
             "db_exists": True,
             "total_books": total_books,
             "db_size": format_bytes(stat.st_size),
             "extensions": [row["extension"] for row in ext_rows],
             "languages": [row["language"] for row in lang_rows],
+            "sources": sources,
         }
         _stats_cache["key"] = cache_key
         _stats_cache["data"] = result
@@ -320,14 +620,38 @@ def api_get_config() -> Dict[str, List[str]]:
     return load_config()
 
 
-async def _probe_single_mirror(client: httpx.AsyncClient, template: str) -> Dict[str, Any]:
-    """Tek bir ayna şablonunun ana sayfasına hafif HEAD/GET isteği atıp erişilebilirliğini test eder."""
-    sample_url = (
-        template.replace("{md5}", "00000000000000000000000000000000")
-        .replace("{doi}", "10.0000/test")
-        .replace("{cid}", "cid")
+def _get_sample_md5() -> str:
+    """Ayna şablon testi için books.db'den gerçek bir MD5 alır (yoksa örnek hex döner)."""
+    fallback = "7b2a4d53fde834e801c26a2bab7e0240"
+    if not DB_PATH.exists():
+        return fallback
+    try:
+        conn = get_readonly_db()
+        try:
+            row = conn.execute("SELECT md5 FROM books WHERE LENGTH(md5) = 32 LIMIT 1").fetchone()
+            return str(row["md5"]).lower() if row and row["md5"] else fallback
+        finally:
+            conn.close()
+    except Exception:
+        return fallback
+
+
+async def _probe_single_mirror(
+    client: httpx.AsyncClient,
+    template: str,
+    sample_md5: str = "7b2a4d53fde834e801c26a2bab7e0240",
+) -> Dict[str, Any]:
+    """
+    Tek bir ayna şablonunun gerçek indirme yolunu (örnek MD5/DOI yerleştirerek)
+    hafif HEAD/GET isteğiyle test eder. Yalnızca ana sayfaya (/) bakmaz;
+    böylece /ads.php veya /{doi} yolu 404 veren sahte/park edilmiş siteleri yakalar.
+    """
+    test_url = (
+        template.replace("{md5}", sample_md5)
+        .replace("{doi}", "10.1038/nature12373")
+        .replace("{cid}", "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi")
     )
-    parsed = urlparse(sample_url)
+    parsed = urlparse(test_url)
     host = parsed.netloc or template
     origin = f"{parsed.scheme}://{parsed.netloc}/" if parsed.scheme and parsed.netloc else template
 
@@ -344,11 +668,17 @@ async def _probe_single_mirror(client: httpx.AsyncClient, template: str) -> Dict
 
     t0 = time.perf_counter()
     try:
-        resp = await client.head(origin)
+        resp = await client.head(test_url)
         if resp.status_code in (403, 405, 501):
-            resp = await client.get(origin)
+            resp = await client.get(test_url)
         latency_ms = round((time.perf_counter() - t0) * 1000, 1)
         is_ok = 200 <= resp.status_code < 400
+        if is_ok:
+            msg = f"Aktif (HTTP {resp.status_code} · {int(latency_ms)} ms)"
+        elif resp.status_code == 404:
+            msg = "Erişilemiyor (HTTP 404 — Geçersiz indirme yolu)"
+        else:
+            msg = f"Erişilemiyor (HTTP {resp.status_code})"
         return {
             "template": template,
             "host": host,
@@ -356,11 +686,7 @@ async def _probe_single_mirror(client: httpx.AsyncClient, template: str) -> Dict
             "ok": is_ok,
             "status_code": resp.status_code,
             "latency_ms": latency_ms,
-            "message": (
-                f"Aktif (HTTP {resp.status_code} · {int(latency_ms)} ms)"
-                if is_ok
-                else f"Erişilemiyor (HTTP {resp.status_code})"
-            ),
+            "message": msg,
         }
     except httpx.TimeoutException:
         latency_ms = round((time.perf_counter() - t0) * 1000, 1)
@@ -399,27 +725,131 @@ async def _probe_single_mirror(client: httpx.AsyncClient, template: str) -> Dict
         }
 
 
-@app.get("/api/mirrors/check")
-async def check_mirrors() -> Dict[str, Any]:
-    """config.json içindeki ayna alan adlarını 5 sn zaman aşımıyla paralel olarak test eder."""
-    cfg = load_config()
-    book_list = cfg.get("book_mirrors", [])
-    scihub_list = cfg.get("scihub_mirrors", [])
+async def _refresh_mirror_health_cache(cfg: Optional[Dict[str, List[str]]] = None) -> Dict[str, List[Dict[str, Any]]]:
+    """Tüm aynaları paralel test eder ve 10 dakikalık önbelleği günceller."""
+    active_cfg = cfg if cfg is not None else load_config()
+    book_list = active_cfg.get("book_mirrors", [])
+    scihub_list = active_cfg.get("scihub_mirrors", [])
 
+    sample_md5 = _get_sample_md5()
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) LocalMetaSearch/1.0",
         "Accept": "text/html,application/xhtml+xml,*/*;q=0.8",
     }
     async with httpx.AsyncClient(timeout=5.0, follow_redirects=True, headers=headers) as client:
         book_results, scihub_results = await asyncio.gather(
-            asyncio.gather(*(_probe_single_mirror(client, tpl) for tpl in book_list)),
-            asyncio.gather(*(_probe_single_mirror(client, tpl) for tpl in scihub_list)),
+            asyncio.gather(*(_probe_single_mirror(client, tpl, sample_md5) for tpl in book_list)),
+            asyncio.gather(*(_probe_single_mirror(client, tpl, sample_md5) for tpl in scihub_list)),
         )
 
+    _mirror_health_cache["checked_at"] = time.monotonic()
+    _mirror_health_cache["book_mirrors"] = list(book_results)
+    _mirror_health_cache["scihub_mirrors"] = list(scihub_results)
     return {
         "book_mirrors": list(book_results),
         "scihub_mirrors": list(scihub_results),
     }
+
+
+@app.get("/api/mirrors/check")
+async def check_mirrors() -> Dict[str, Any]:
+    """config.json içindeki ayna alan adlarını 5 sn zaman aşımıyla paralel olarak test eder."""
+    return await _refresh_mirror_health_cache()
+
+
+def _build_md5_mirror_url(template: str, md5_lower: str) -> Optional[str]:
+    if "{md5}" not in template:
+        return None
+    url = template.replace("{md5}", md5_lower)
+    if not url.startswith(("http://", "https://")):
+        return None
+    return url
+
+
+@app.get("/api/download/{md5}")
+async def smart_download_redirect(md5: str) -> RedirectResponse:
+    """
+    Akıllı Ayna Yönlendirmesi (Smart Redirect):
+    - 10 dakikalık TTL önbelleğindeki en hızlı aktif aynayı seçer.
+    - Seçilen ayna yanıt vermezse (timeout / 404 / 5xx / bağlantı hatası) önbellekte
+      devre dışı işaretleyip sıradaki çalışan aynaya otomatik geçer.
+    - Tüm aynalar arka plandan erişilemezse (ör. ISS/ağ kısıtı) tarayıcı üzerinden
+      erişim şansı için ilk yapılandırılmış aynaya yedek yönlendirme yapar.
+    """
+    md5_clean = md5.strip().lower()
+    if not MD5_RE.match(md5_clean):
+        raise HTTPException(status_code=400, detail="Geçersiz MD5 kodu (32 karakter hex olmalıdır).")
+
+    cfg = load_config()
+    configured = [tpl for tpl in cfg.get("book_mirrors", []) if "{md5}" in tpl]
+    if not configured:
+        raise HTTPException(
+            status_code=503,
+            detail="config.json içinde geçerli bir kitap indirme aynası tanımlı değil.",
+        )
+
+    now = time.monotonic()
+    cache_age = now - float(_mirror_health_cache.get("checked_at") or 0.0)
+    cached_books: List[Dict[str, Any]] = _mirror_health_cache.get("book_mirrors") or []
+
+    # Önbellek boşsa veya 10 dakikalık TTL dolmuşsa paralel kontrol yap
+    if not cached_books or cache_age > MIRROR_CACHE_TTL:
+        refreshed = await _refresh_mirror_health_cache(cfg)
+        cached_books = refreshed["book_mirrors"]
+
+    # Çalışıyor olarak işaretlenenleri gecikme süresine göre en hızlıdan sırala
+    healthy_entries = sorted(
+        [e for e in cached_books if e.get("ok") and e.get("template") in configured],
+        key=lambda e: float(e.get("latency_ms") or 99999.0),
+    )
+
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) LocalMetaSearch/1.0",
+        "Accept": "text/html,application/xhtml+xml,*/*;q=0.8",
+    }
+
+    if healthy_entries:
+        async with httpx.AsyncClient(timeout=3.5, follow_redirects=True, headers=headers) as client:
+            for entry in healthy_entries:
+                tpl = entry["template"]
+                target_url = _build_md5_mirror_url(tpl, md5_clean)
+                if not target_url:
+                    continue
+                try:
+                    resp = await client.head(target_url)
+                    if resp.status_code in (403, 405, 501):
+                        resp = await client.get(target_url)
+                    if 200 <= resp.status_code < 400:
+                        return RedirectResponse(
+                            url=target_url,
+                            status_code=302,
+                            headers={
+                                "X-Selected-Mirror": str(entry.get("host") or ""),
+                                "Cache-Control": "no-store",
+                            },
+                        )
+                    # 404 / 5xx durumunda bu aynayı önbellekte geçici olarak devre dışı işaretle
+                    entry["ok"] = False
+                    entry["message"] = f"Erişilemiyor (HTTP {resp.status_code})"
+                except httpx.RequestError:
+                    entry["ok"] = False
+                    entry["message"] = "Erişilemiyor (Bağlantı/Zaman aşımı)"
+
+    # Hiçbir ayna backend'den yanıt vermediyse ilk aynaya yedek yönlendirme yap
+    fallback_url = _build_md5_mirror_url(configured[0], md5_clean)
+    if not fallback_url:
+        raise HTTPException(status_code=502, detail="Geçerli bir ayna adresi oluşturulamadı.")
+
+    fallback_host = urlparse(fallback_url).netloc
+    return RedirectResponse(
+        url=fallback_url,
+        status_code=302,
+        headers={
+            "X-Selected-Mirror": fallback_host,
+            "X-Mirror-Fallback": "true",
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @app.post("/api/config")
@@ -436,6 +866,10 @@ def api_update_config(payload: MirrorConfig) -> Dict[str, Any]:
             status_code=500,
             detail=f"config.json kaydedilemedi: {exc}",
         ) from exc
+    # Ayarlar değişince ayna sağlık önbelleğini sıfırla
+    _mirror_health_cache["checked_at"] = 0.0
+    _mirror_health_cache["book_mirrors"] = []
+    _mirror_health_cache["scihub_mirrors"] = []
     return {"status": "ok", "config": validated}
 
 
@@ -493,36 +927,32 @@ def build_order_by(sort_key: str, use_fts: bool) -> str:
     return "b.id ASC"
 
 
-@app.get("/api/books/search")
-def search_books(
-    q: str = Query(default="", max_length=300),
-    ext: str = Query(default="", max_length=32),
-    lang: str = Query(default="", max_length=64),
-    year_from: Optional[str] = Query(default=None, max_length=10),
-    year_to: Optional[str] = Query(default=None, max_length=10),
-    sort: str = Query(default="relevance", max_length=32),
-    page: int = Query(default=1, ge=1, le=10000),
+def _query_local_books(
+    q_clean: str,
+    ext_clean: str,
+    lang_clean: str,
+    source_clean: str,
+    year_min: Optional[int],
+    year_max: Optional[int],
+    sort_clean: str,
+    page: int,
 ) -> Dict[str, Any]:
-    """
-    SQLite FTS5 üzerinden parametreli sorgularla gelişmiş kitap araması yapar.
-    Format, dil, yayın yılı aralığı filtreleme ve çoklu sıralama seçeneklerini destekler.
-    """
-    t0 = time.perf_counter()
-    year_min = parse_optional_year(year_from, "year_from")
-    year_max = parse_optional_year(year_to, "year_to")
-    sort_clean = sort.strip().lower()
-    if sort_clean not in ALLOWED_SORTS:
-        sort_clean = "relevance"
-
+    """Yerel SQLite + FTS5 veritabanında senkron (thread-safe) kitap sorgusu çalıştırır."""
     conn = get_readonly_db()
     try:
-        q_clean = q.strip()
-        ext_clean = ext.strip().lower()
-        lang_clean = lang.strip()
+        has_source = db_has_source_column(conn)
+        source_select = "b.source" if has_source else "'libgen_nonfiction' AS source"
         offset = (page - 1) * PER_PAGE
 
         where_clauses: List[str] = []
         params: List[Any] = []
+
+        if source_clean in ("libgen_nonfiction", "libgen_fiction"):
+            if has_source:
+                where_clauses.append("b.source = ?")
+                params.append(source_clean)
+            elif source_clean == "libgen_fiction":
+                return {"items": [], "total": 0}
 
         if ext_clean and ext_clean not in ("all", "tümü", "tumu"):
             where_clauses.append("b.extension = ?")
@@ -541,7 +971,6 @@ def search_books(
             where_clauses.append(f"({VALID_YEAR_SQL}) > 0 AND ({VALID_YEAR_SQL}) <= ?")
             params.append(year_max)
 
-        # Doğrudan 32 karakterlik MD5 ile arama desteği
         if q_clean and MD5_RE.match(q_clean):
             where_clauses.append("b.md5 = ?")
             params.append(q_clean.lower())
@@ -553,7 +982,7 @@ def search_books(
 
             data_sql = (
                 "SELECT b.id, b.title, b.author, b.year, b.language, "
-                "b.extension, b.filesize, b.md5 "
+                f"b.extension, b.filesize, b.md5, {source_select} "
                 f"FROM books b {where_sql} "
                 f"ORDER BY {order_sql} LIMIT ? OFFSET ?"
             )
@@ -562,17 +991,7 @@ def search_books(
         elif q_clean:
             fts_query = build_fts_query(q_clean)
             if not fts_query:
-                elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
-                return {
-                    "items": [],
-                    "total": 0,
-                    "page": page,
-                    "per_page": PER_PAGE,
-                    "total_pages": 0,
-                    "query": q_clean,
-                    "sort": sort_clean,
-                    "elapsed_ms": elapsed_ms,
-                }
+                return {"items": [], "total": 0}
 
             fts_where = ["books_fts MATCH ?"] + where_clauses
             fts_params: List[Any] = [fts_query] + params
@@ -589,7 +1008,7 @@ def search_books(
 
             data_sql = (
                 "SELECT b.id, b.title, b.author, b.year, b.language, "
-                "b.extension, b.filesize, b.md5 "
+                f"b.extension, b.filesize, b.md5, {source_select} "
                 "FROM books_fts "
                 "JOIN books b ON b.id = books_fts.rowid "
                 f"{where_sql} "
@@ -599,7 +1018,6 @@ def search_books(
             rows = conn.execute(data_sql, [*fts_params, PER_PAGE, offset]).fetchall()
 
         else:
-            # Arama boşsa mevcut filtrelere göre kitapları listele
             where_sql = ("WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
             order_sql = build_order_by(sort_clean, use_fts=False)
 
@@ -608,7 +1026,7 @@ def search_books(
 
             data_sql = (
                 "SELECT b.id, b.title, b.author, b.year, b.language, "
-                "b.extension, b.filesize, b.md5 "
+                f"b.extension, b.filesize, b.md5, {source_select} "
                 f"FROM books b {where_sql} "
                 f"ORDER BY {order_sql} LIMIT ? OFFSET ?"
             )
@@ -624,23 +1042,174 @@ def search_books(
                 "extension": row["extension"],
                 "filesize": row["filesize"],
                 "md5": row["md5"],
+                "source": row["source"] or "libgen_nonfiction",
+                "direct_url": None,
+                "extra_links": [],
             }
             for row in rows
         ]
+        return {"items": items, "total": total}
+    finally:
+        conn.close()
 
-        total_pages = math.ceil(total / PER_PAGE) if total > 0 else 0
+
+@app.get("/api/books/search")
+async def search_books(
+    q: str = Query(default="", max_length=300),
+    ext: str = Query(default="", max_length=32),
+    lang: str = Query(default="", max_length=64),
+    source: str = Query(default="all", max_length=32),
+    year_from: Optional[str] = Query(default=None, max_length=10),
+    year_to: Optional[str] = Query(default=None, max_length=10),
+    sort: str = Query(default="relevance", max_length=32),
+    page: int = Query(default=1, ge=1, le=10000),
+) -> Dict[str, Any]:
+    """
+    Çoklu kaynaklı kitap araması:
+    - Yerel SQLite FTS5 (`libgen_nonfiction`, `libgen_fiction`)
+    - Canlı açık kaynak API'ler (`gutenberg`, `archive` — 4 sn timeout, hata sessizce atlanır)
+    """
+    t0 = time.perf_counter()
+    year_min = parse_optional_year(year_from, "year_from")
+    year_max = parse_optional_year(year_to, "year_to")
+    sort_clean = sort.strip().lower()
+    if sort_clean not in ALLOWED_SORTS:
+        sort_clean = "relevance"
+
+    source_clean = source.strip().lower()
+    if source_clean not in ALLOWED_SOURCES:
+        source_clean = "all"
+
+    q_clean = q.strip()
+    ext_clean = ext.strip().lower()
+    lang_clean = lang.strip()
+
+    # Yalnızca canlı Gutenberg seçildiyse
+    if source_clean == "gutenberg":
+        if not q_clean:
+            return {
+                "items": [],
+                "total": 0,
+                "page": page,
+                "per_page": PER_PAGE,
+                "total_pages": 0,
+                "query": "",
+                "sort": sort_clean,
+                "source": source_clean,
+                "live_counts": {"gutenberg": 0, "archive": 0},
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000, 2),
+            }
+        g_res = await fetch_gutendex_books(q_clean, ext=ext_clean, lang=lang_clean, limit=PER_PAGE, page=page)
+        total = g_res["total"]
+        return {
+            "items": g_res["items"],
+            "total": total,
+            "page": page,
+            "per_page": PER_PAGE,
+            "total_pages": math.ceil(total / 32) if total > 0 else 0,
+            "query": q_clean,
+            "sort": sort_clean,
+            "source": source_clean,
+            "live_counts": {"gutenberg": len(g_res["items"]), "archive": 0},
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000, 2),
+        }
+
+    # Yalnızca canlı Internet Archive seçildiyse
+    if source_clean == "archive":
+        if not q_clean:
+            return {
+                "items": [],
+                "total": 0,
+                "page": page,
+                "per_page": PER_PAGE,
+                "total_pages": 0,
+                "query": "",
+                "sort": sort_clean,
+                "source": source_clean,
+                "live_counts": {"gutenberg": 0, "archive": 0},
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000, 2),
+            }
+        a_res = await fetch_internet_archive_books(
+            q_clean, lang=lang_clean, year_from=year_min, year_to=year_max, limit=10, page=page
+        )
+        total = a_res["total"]
+        return {
+            "items": a_res["items"],
+            "total": total,
+            "page": page,
+            "per_page": 10,
+            "total_pages": min(100, math.ceil(total / 10)) if total > 0 else 0,
+            "query": q_clean,
+            "sort": sort_clean,
+            "source": source_clean,
+            "live_counts": {"gutenberg": 0, "archive": len(a_res["items"])},
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000, 2),
+        }
+
+    # Yerel sorgu (+ source == "all" & q dolu & 1. sayfada canlı Gutenberg ve Internet Archive paralel)
+    include_live = source_clean == "all" and bool(q_clean) and not MD5_RE.match(q_clean) and page == 1
+
+    try:
+        local_task = asyncio.to_thread(
+            _query_local_books,
+            q_clean,
+            ext_clean,
+            lang_clean,
+            source_clean,
+            year_min,
+            year_max,
+            sort_clean,
+            page,
+        )
+
+        if include_live:
+            gutenberg_task = fetch_gutendex_books(q_clean, ext=ext_clean, lang=lang_clean, limit=4, page=1)
+            archive_task = fetch_internet_archive_books(
+                q_clean, lang=lang_clean, year_from=year_min, year_to=year_max, limit=4, page=1
+            )
+            local_res, g_res, a_res = await asyncio.gather(
+                local_task, gutenberg_task, archive_task, return_exceptions=True
+            )
+            if isinstance(local_res, Exception):
+                raise local_res
+            g_items = g_res["items"] if isinstance(g_res, dict) else []
+            a_items = a_res["items"] if isinstance(a_res, dict) else []
+        else:
+            local_res = await local_task
+            g_items = []
+            a_items = []
+
+        local_items = local_res["items"]
+        local_total = local_res["total"]
+        live_items = g_items + a_items
+
+        if live_items:
+            if sort_clean == "relevance" and len(local_items) > 4:
+                # İlk 4 yerel sonucun hemen ardından canlı açık erişim sonuçlarını göster
+                merged_items = local_items[:4] + live_items + local_items[4:]
+            else:
+                merged_items = local_items + live_items
+        else:
+            merged_items = local_items
+
+        total = local_total + len(live_items)
+        total_pages = math.ceil(local_total / PER_PAGE) if local_total > 0 else (1 if live_items else 0)
         elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
 
         return {
-            "items": items,
+            "items": merged_items,
             "total": total,
             "page": page,
             "per_page": PER_PAGE,
             "total_pages": total_pages,
             "query": q_clean,
             "sort": sort_clean,
+            "source": source_clean,
+            "live_counts": {"gutenberg": len(g_items), "archive": len(a_items)},
             "elapsed_ms": elapsed_ms,
         }
+    except HTTPException:
+        raise
     except sqlite3.OperationalError as exc:
         raise HTTPException(
             status_code=500,
@@ -651,8 +1220,6 @@ def search_books(
             status_code=500,
             detail=f"SQLite hatası: {exc}",
         ) from exc
-    finally:
-        conn.close()
 
 
 @app.get("/api/papers/search")

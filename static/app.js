@@ -17,11 +17,19 @@
     size_desc: "En Büyük Boyut",
   };
 
+  const SOURCE_META = {
+    libgen_nonfiction: { label: "LibGen", cls: "source-badge source-libgen" },
+    libgen_fiction: { label: "LibGen Fiction", cls: "source-badge source-fiction" },
+    gutenberg: { label: "Gutenberg", cls: "source-badge source-gutenberg" },
+    archive: { label: "Internet Archive", cls: "source-badge source-archive" },
+  };
+
   const state = {
     activeTab: "books", // "books" | "papers"
     viewMode: localStorage.getItem("lms_view_mode") === "table" ? "table" : "card",
     books: {
       query: "",
+      source: "all",
       ext: "all",
       lang: "all",
       yearFrom: "",
@@ -57,6 +65,7 @@
     clearSearchBtn: document.getElementById("clear-search-btn"),
     // Filtreler
     bookFilters: document.getElementById("book-filters"),
+    sourceSelect: document.getElementById("source-select"),
     extSelect: document.getElementById("ext-select"),
     langSelect: document.getElementById("lang-select"),
     yearFromInput: document.getElementById("year-from"),
@@ -198,6 +207,46 @@
     return node;
   }
 
+  function getSourceBadge(sourceKey) {
+    const info = SOURCE_META[sourceKey] || SOURCE_META.libgen_nonfiction;
+    return el("span", info.cls, info.label);
+  }
+
+  function createOtherMirrorsDropdown(mirrors, compact = false) {
+    const details = el("details", "mirror-dropdown");
+    const summary = el(
+      "summary",
+      compact ? "btn btn-xs btn-backup" : "btn btn-sm btn-backup",
+      "Diğer Aynalar ▾"
+    );
+    details.appendChild(summary);
+
+    const menu = el("div", "mirror-dropdown-menu");
+    mirrors.forEach((m) => {
+      const item = el("a", "mirror-dropdown-item", m.host);
+      item.href = m.href;
+      item.target = "_blank";
+      item.rel = "noopener noreferrer";
+      menu.appendChild(item);
+    });
+    details.appendChild(menu);
+
+    details.addEventListener("toggle", () => {
+      if (!details.open) return;
+      document.querySelectorAll("details.mirror-dropdown[open]").forEach((other) => {
+        if (other !== details) other.removeAttribute("open");
+      });
+      const rect = summary.getBoundingClientRect();
+      const menuWidth = 175;
+      const left = Math.max(8, Math.min(rect.left, window.innerWidth - menuWidth - 8));
+      const top = rect.bottom + 6;
+      menu.style.left = `${left}px`;
+      menu.style.top = `${top}px`;
+    });
+
+    return details;
+  }
+
   function getBookMirrorEntries(md5) {
     if (!md5) return [];
     const entries = [];
@@ -325,6 +374,7 @@
   function hasActiveBookFilters() {
     const b = state.books;
     return (
+      b.source !== "all" ||
       b.ext !== "all" ||
       b.lang !== "all" ||
       b.yearFrom !== "" ||
@@ -336,6 +386,17 @@
   function renderActiveFilterPills() {
     const b = state.books;
     const pills = [];
+
+    if (b.source !== "all") {
+      const sInfo = SOURCE_META[b.source] || { label: b.source };
+      pills.push({
+        label: `Kaynak: ${sInfo.label}`,
+        onRemove: () => {
+          b.source = "all";
+          dom.sourceSelect.value = "all";
+        },
+      });
+    }
 
     if (b.ext !== "all") {
       pills.push({
@@ -404,6 +465,7 @@
   }
 
   function resetAllBookFilters() {
+    state.books.source = "all";
     state.books.ext = "all";
     state.books.lang = "all";
     state.books.yearFrom = "";
@@ -411,6 +473,7 @@
     state.books.sort = "relevance";
     state.books.page = 1;
 
+    dom.sourceSelect.value = "all";
     dom.extSelect.value = "all";
     dom.langSelect.value = "all";
     dom.yearFromInput.value = "";
@@ -477,6 +540,7 @@
 
     const params = new URLSearchParams({
       q: state.books.query,
+      source: state.books.source,
       ext: state.books.ext,
       lang: state.books.lang,
       sort: state.books.sort,
@@ -523,7 +587,20 @@
       ? `"${data.query}" için ${formatNumber(data.total)} sonuç bulundu`
       : `${formatNumber(data.total)} sonuç bulundu`;
     dom.resultsCount.textContent = countText;
-    dom.resultsTiming.textContent = `FTS5 · ${data.elapsed_ms} ms`;
+
+    const timingParts = [];
+    if (data.source === "gutenberg") {
+      timingParts.push("Gutendex Canlı API");
+    } else if (data.source === "archive") {
+      timingParts.push("Internet Archive Canlı API");
+    } else {
+      timingParts.push("FTS5");
+      const lc = data.live_counts || {};
+      if (lc.gutenberg > 0) timingParts.push(`+${lc.gutenberg} Gutenberg`);
+      if (lc.archive > 0) timingParts.push(`+${lc.archive} Archive`);
+    }
+    timingParts.push(`${data.elapsed_ms} ms`);
+    dom.resultsTiming.textContent = timingParts.join(" · ");
 
     if (state.viewMode === "table") {
       renderBookTable(data.items);
@@ -544,7 +621,11 @@
       titleGroup.appendChild(el("h3", "card-title", book.title));
       titleGroup.appendChild(el("p", "card-author", book.author || "Bilinmeyen Yazar"));
       top.appendChild(titleGroup);
-      top.appendChild(el("span", getBadgeClass(book.extension), book.extension || "?"));
+
+      const badgesWrap = el("div", "card-badges");
+      badgesWrap.appendChild(getSourceBadge(book.source));
+      badgesWrap.appendChild(el("span", getBadgeClass(book.extension), book.extension || "?"));
+      top.appendChild(badgesWrap);
       card.appendChild(top);
 
       const meta = el("div", "card-meta");
@@ -554,44 +635,64 @@
       card.appendChild(meta);
 
       const actions = el("div", "card-actions");
-      const mirrors = getBookMirrorEntries(book.md5);
+      const isLiveOpenSource = book.source === "gutenberg" || book.source === "archive";
 
-      if (mirrors.length > 0) {
-        // Birincil belirgin İndir butonu
-        const primary = mirrors[0];
-        const primaryLink = el("a", "btn btn-sm btn-download-primary", `İndir (${primary.host})`);
-        primaryLink.href = primary.href;
-        primaryLink.target = "_blank";
-        primaryLink.rel = "noopener noreferrer";
-        actions.appendChild(primaryLink);
-
-        // Yedek aynalar: sade ikincil butonlar
-        if (mirrors.length > 1) {
-          const backupGroup = el("div", "backup-group");
-          mirrors.slice(1).forEach((m) => {
-            const bLink = el("a", "btn btn-xs btn-backup", m.host);
-            bLink.href = m.href;
-            bLink.target = "_blank";
-            bLink.rel = "noopener noreferrer";
-            bLink.title = `Yedek ayna: ${m.host}`;
-            backupGroup.appendChild(bLink);
+      if (isLiveOpenSource) {
+        const extra = Array.isArray(book.extra_links) ? book.extra_links : [];
+        if (extra.length > 0) {
+          extra.forEach((lnk, idx) => {
+            if (!lnk || !isSafeHttpUrl(lnk.url)) return;
+            const cls =
+              idx === 0
+                ? book.source === "gutenberg"
+                  ? "btn btn-sm btn-oa-primary"
+                  : "btn btn-sm btn-scihub"
+                : "btn btn-xs btn-backup";
+            const a = el("a", cls, lnk.label || "Aç / İndir");
+            a.href = lnk.url;
+            a.target = "_blank";
+            a.rel = "noopener noreferrer";
+            actions.appendChild(a);
           });
-          actions.appendChild(backupGroup);
+        } else if (book.direct_url && isSafeHttpUrl(book.direct_url)) {
+          const a = el(
+            "a",
+            "btn btn-sm btn-oa-primary",
+            book.source === "gutenberg" ? "Doğrudan İndir" : "Archive.org'da Oku / İndir"
+          );
+          a.href = book.direct_url;
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          actions.appendChild(a);
         }
       } else {
-        const hintBtn = el("button", "btn btn-sm btn-ghost", "Ayna Yapılandır");
-        hintBtn.type = "button";
-        hintBtn.addEventListener("click", openSettingsModal);
-        actions.appendChild(hintBtn);
-      }
+        const mirrors = getBookMirrorEntries(book.md5);
+        if (mirrors.length > 0 && book.md5) {
+          // Akıllı yönlendirme ana İndir butonu (/api/download/{md5})
+          const smartLink = el("a", "btn btn-sm btn-download-primary", "İndir");
+          smartLink.href = `/api/download/${encodeURIComponent(book.md5)}`;
+          smartLink.target = "_blank";
+          smartLink.rel = "noopener noreferrer";
+          smartLink.title = "Akıllı yönlendirme — en hızlı çalışan aynaya otomatik yönlendirir";
+          actions.appendChild(smartLink);
 
-      if (book.md5) {
-        const copyBtn = el("button", "btn btn-xs btn-secondary", "MD5 Kopyala");
-        copyBtn.type = "button";
-        copyBtn.addEventListener("click", () => copyToClipboard(book.md5, "MD5", copyBtn));
-        actions.appendChild(copyBtn);
+          // Diğer Aynalar açılır menüsü (tüm aynalar tek tek seçilebilir)
+          actions.appendChild(createOtherMirrorsDropdown(mirrors, false));
+        } else {
+          const hintBtn = el("button", "btn btn-sm btn-ghost", "Ayna Yapılandır");
+          hintBtn.type = "button";
+          hintBtn.addEventListener("click", openSettingsModal);
+          actions.appendChild(hintBtn);
+        }
 
-        actions.appendChild(el("span", "md5-code", book.md5));
+        if (book.md5) {
+          const copyBtn = el("button", "btn btn-xs btn-secondary", "MD5 Kopyala");
+          copyBtn.type = "button";
+          copyBtn.addEventListener("click", () => copyToClipboard(book.md5, "MD5", copyBtn));
+          actions.appendChild(copyBtn);
+
+          actions.appendChild(el("span", "md5-code", book.md5));
+        }
       }
 
       card.appendChild(actions);
@@ -617,9 +718,12 @@
     items.forEach((book) => {
       const tr = document.createElement("tr");
 
-      // Başlık & Yazar
+      // Başlık & Yazar + Kaynak Rozeti
       const tdTitle = document.createElement("td");
-      tdTitle.appendChild(el("div", "table-title", book.title));
+      const titleRow = el("div", "table-title-row");
+      titleRow.appendChild(el("div", "table-title", book.title));
+      titleRow.appendChild(getSourceBadge(book.source));
+      tdTitle.appendChild(titleRow);
       tdTitle.appendChild(el("div", "table-author", book.author || "Bilinmeyen Yazar"));
       tr.appendChild(tdTitle);
 
@@ -640,53 +744,40 @@
       // İşlemler
       const tdActions = document.createElement("td");
       const actRow = el("div", "table-actions");
-      const mirrors = getBookMirrorEntries(book.md5);
+      const isLiveOpenSource = book.source === "gutenberg" || book.source === "archive";
 
-      if (mirrors.length > 0) {
-        const primary = mirrors[0];
-        const primaryLink = el("a", "btn btn-xs btn-download-primary", "İndir");
-        primaryLink.href = primary.href;
-        primaryLink.target = "_blank";
-        primaryLink.rel = "noopener noreferrer";
-        primaryLink.title = `İndir (${primary.host})`;
-        actRow.appendChild(primaryLink);
-
-        if (mirrors.length > 1) {
-          const details = el("details", "mirror-dropdown");
-          const summary = el("summary", "btn btn-xs btn-backup", "Yedek ▾");
-          details.appendChild(summary);
-
-          const menu = el("div", "mirror-dropdown-menu");
-          mirrors.slice(1).forEach((m) => {
-            const item = el("a", "mirror-dropdown-item", m.host);
-            item.href = m.href;
-            item.target = "_blank";
-            item.rel = "noopener noreferrer";
-            menu.appendChild(item);
-          });
-          details.appendChild(menu);
-          details.addEventListener("toggle", () => {
-            if (!details.open) return;
-            document.querySelectorAll("details.mirror-dropdown[open]").forEach((other) => {
-              if (other !== details) other.removeAttribute("open");
-            });
-            const rect = summary.getBoundingClientRect();
-            const menuWidth = 170;
-            const left = Math.max(8, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8));
-            const top = rect.bottom + 6;
-            menu.style.left = `${left}px`;
-            menu.style.top = `${top}px`;
-          });
-          actRow.appendChild(details);
+      if (isLiveOpenSource) {
+        if (book.direct_url && isSafeHttpUrl(book.direct_url)) {
+          const a = el(
+            "a",
+            book.source === "gutenberg" ? "btn btn-xs btn-oa-primary" : "btn btn-xs btn-scihub",
+            book.source === "gutenberg" ? "İndir" : "Oku / İndir"
+          );
+          a.href = book.direct_url;
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          actRow.appendChild(a);
         }
-      }
+      } else {
+        const mirrors = getBookMirrorEntries(book.md5);
+        if (mirrors.length > 0 && book.md5) {
+          const smartLink = el("a", "btn btn-xs btn-download-primary", "İndir");
+          smartLink.href = `/api/download/${encodeURIComponent(book.md5)}`;
+          smartLink.target = "_blank";
+          smartLink.rel = "noopener noreferrer";
+          smartLink.title = "Akıllı yönlendirme — en hızlı çalışan aynaya gider";
+          actRow.appendChild(smartLink);
 
-      if (book.md5) {
-        const copyBtn = el("button", "btn btn-xs btn-secondary", "MD5");
-        copyBtn.type = "button";
-        copyBtn.title = `MD5 Kopyala (${book.md5})`;
-        copyBtn.addEventListener("click", () => copyToClipboard(book.md5, "MD5", copyBtn));
-        actRow.appendChild(copyBtn);
+          actRow.appendChild(createOtherMirrorsDropdown(mirrors, true));
+        }
+
+        if (book.md5) {
+          const copyBtn = el("button", "btn btn-xs btn-secondary", "MD5");
+          copyBtn.type = "button";
+          copyBtn.title = `MD5 Kopyala (${book.md5})`;
+          copyBtn.addEventListener("click", () => copyToClipboard(book.md5, "MD5", copyBtn));
+          actRow.appendChild(copyBtn);
+        }
       }
 
       tdActions.appendChild(actRow);
@@ -1177,6 +1268,11 @@
     });
 
     // Gelişmiş filtreler (değişince otomatik arama)
+    dom.sourceSelect.addEventListener("change", () => {
+      state.books.source = dom.sourceSelect.value;
+      triggerBookFilterUpdate();
+    });
+
     dom.extSelect.addEventListener("change", () => {
       state.books.ext = dom.extSelect.value;
       triggerBookFilterUpdate();

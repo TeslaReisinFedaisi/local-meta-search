@@ -326,7 +326,8 @@ def init_database(db_path: Path) -> sqlite3.Connection:
             language TEXT NOT NULL,
             extension TEXT NOT NULL,
             filesize TEXT NOT NULL,
-            md5 TEXT NOT NULL
+            md5 TEXT NOT NULL,
+            source TEXT NOT NULL DEFAULT 'libgen_nonfiction'
         );
         """
     )
@@ -339,6 +340,7 @@ def finalize_database(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX idx_books_extension ON books(extension);")
     conn.execute("CREATE INDEX idx_books_language ON books(language COLLATE NOCASE);")
     conn.execute("CREATE INDEX idx_books_md5 ON books(md5);")
+    conn.execute("CREATE INDEX idx_books_source ON books(source);")
 
     print("[*] FTS5 tam metin arama (Full-Text Search) tablosu oluşturuluyor...")
     t0 = time.perf_counter()
@@ -380,13 +382,40 @@ def print_progress(lines_read: int, rows_inserted: int, start_time: float, final
     sys.stdout.flush()
 
 
+def _has_other_sources(db_path: Path) -> bool:
+    """Mevcut books.db içinde libgen_nonfiction dışında (ör. libgen_fiction) kayıt var mı kontrol eder."""
+    if not db_path.exists():
+        return False
+    conn = sqlite3.connect(str(db_path), timeout=15.0)
+    try:
+        tbl = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='books'"
+        ).fetchone()
+        if not tbl:
+            return False
+        cols = {row[1].lower() for row in conn.execute("PRAGMA table_info(books)").fetchall()}
+        if "source" not in cols:
+            return False
+        other_cnt = conn.execute(
+            "SELECT COUNT(*) FROM books WHERE source != 'libgen_nonfiction'"
+        ).fetchone()[0]
+        return other_cnt > 0
+    finally:
+        conn.close()
+
+
 def import_from_sql(
     sql_path: Path,
     db_path: Path,
-    batch_size: int = 10_000,
+    batch_size: int = 50_000,
     target_table: Optional[str] = None,
+    preserve_other_sources: bool = True,
 ) -> None:
-    """MySQL dump dosyasını satır satır okuyarak SQLite veritabanına aktarır."""
+    """
+    MySQL dump dosyasını satır satır okuyarak SQLite veritabanına aktarır.
+    Mevcut veritabanında `libgen_fiction` gibi diğer kaynaklar varsa bunları koruyarak
+    yalnızca `libgen_nonfiction` kayıtlarını güncel sürümle değiştirir.
+    """
     if not sql_path.exists():
         print(f"[HATA] SQL dosyası bulunamadı: {sql_path}", file=sys.stderr)
         print(
@@ -399,17 +428,55 @@ def import_from_sql(
     file_size_str = format_filesize(str(sql_path.stat().st_size))
     print(f"[*] Kaynak dosya: {sql_path} ({file_size_str})")
     print(f"[*] Hedef veritabanı: {db_path}")
-    print("[*] Streaming okuma başlatılıyor (düşük RAM modu)...")
 
+    in_place_update = preserve_other_sources and _has_other_sources(db_path)
     tmp_db_path = db_path.with_suffix(".db.tmp")
-    conn = init_database(tmp_db_path)
-    cursor = conn.cursor()
 
-    insert_sql = (
-        "INSERT OR REPLACE INTO books "
-        "(id, title, author, year, language, extension, filesize, md5) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
-    )
+    if in_place_update:
+        print("[*] Mevcut diğer kaynaklar (örn. libgen_fiction) tespit edildi -> KORUMA MODU aktif!")
+        conn = sqlite3.connect(str(db_path), timeout=30.0)
+        conn.execute("PRAGMA synchronous = OFF;")
+        conn.execute("PRAGMA journal_mode = MEMORY;")
+        conn.execute("PRAGMA temp_store = MEMORY;")
+        conn.execute("PRAGMA cache_size = -128000;")
+
+        existing_nf = conn.execute(
+            "SELECT COUNT(*) FROM books WHERE source = 'libgen_nonfiction'"
+        ).fetchone()[0]
+        existing_other = conn.execute(
+            "SELECT COUNT(*) FROM books WHERE source != 'libgen_nonfiction'"
+        ).fetchone()[0]
+        print(
+            f"[*] Mevcut kayıtlar -> libgen_nonfiction: {existing_nf:,} (güncellenecek) | "
+            f"diğer kaynaklar: {existing_other:,} (korunacak)"
+        )
+
+        print("[*] Eski libgen_nonfiction kayıtları ve ikincil indeksler temizleniyor...")
+        for idx_name in (
+            "idx_books_extension",
+            "idx_books_language",
+            "idx_books_md5",
+            "idx_books_source",
+        ):
+            conn.execute(f"DROP INDEX IF EXISTS {idx_name};")
+        conn.execute("DELETE FROM books WHERE source = 'libgen_nonfiction';")
+        conn.commit()
+
+        insert_sql = (
+            "INSERT INTO books "
+            "(title, author, year, language, extension, filesize, md5, source) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, 'libgen_nonfiction')"
+        )
+    else:
+        conn = init_database(tmp_db_path)
+        insert_sql = (
+            "INSERT OR REPLACE INTO books "
+            "(id, title, author, year, language, extension, filesize, md5, source) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'libgen_nonfiction')"
+        )
+
+    print("[*] Streaming okuma başlatılıyor (düşük RAM modu)...")
+    cursor = conn.cursor()
 
     table_schemas: Dict[str, Optional[Dict[str, int]]] = {}
     current_create_table: Optional[str] = None
@@ -418,7 +485,7 @@ def import_from_sql(
     active_insert_table: Optional[str] = None
     active_col_map: Optional[Dict[str, int]] = None
 
-    batch: List[Tuple[int, str, str, str, str, str, str, str]] = []
+    batch: List[Tuple] = []
     lines_read = 0
     rows_inserted = 0
     next_fallback_id = 1
@@ -489,8 +556,12 @@ def import_from_sql(
                     for fields in iter_mysql_tuples(values_payload):
                         row = extract_book_row(fields, active_col_map, next_fallback_id)
                         if row is not None:
-                            batch.append(row)
-                            next_fallback_id = max(next_fallback_id, row[0] + 1)
+                            if in_place_update:
+                                # Otomatik id atayarak mevcut libgen_fiction ID'leriyle çakışmayı önle
+                                batch.append(row[1:])
+                            else:
+                                batch.append(row)
+                                next_fallback_id = max(next_fallback_id, row[0] + 1)
 
                         if len(batch) >= batch_size:
                             cursor.executemany(insert_sql, batch)
@@ -514,17 +585,58 @@ def import_from_sql(
             batch.clear()
 
         print_progress(lines_read, rows_inserted, start_time, final=True)
-        finalize_database(conn)
 
-        # Geçici veritabanını hedef yola atomik olarak taşı
-        os.replace(tmp_db_path, db_path)
-        db_size_str = format_filesize(str(db_path.stat().st_size))
-        print(f"[+] İşlem tamamlandı! Toplam {rows_inserted:,} kitap kaydedildi.")
-        print(f"[+] Veritabanı boyutu: {db_size_str} ({db_path})")
+        if in_place_update:
+            print("\n[*] İndeksler yeniden oluşturuluyor...")
+            t_idx = time.perf_counter()
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_books_extension ON books(extension);")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_books_language ON books(language COLLATE NOCASE);")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_books_md5 ON books(md5);")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_books_source ON books(source);")
+            conn.commit()
+            print(f"[+] İndeksler {time.perf_counter() - t_idx:.2f} saniyede oluşturuldu.")
+
+            print("[*] FTS5 tam metin arama tablosu yeniden oluşturuluyor (rebuild)...")
+            t_fts = time.perf_counter()
+            conn.execute(
+                """
+                CREATE VIRTUAL TABLE IF NOT EXISTS books_fts USING fts5(
+                    title,
+                    author,
+                    content='books',
+                    content_rowid='id',
+                    tokenize='unicode61 remove_diacritics 2'
+                );
+                """
+            )
+            conn.execute("INSERT INTO books_fts(books_fts) VALUES('rebuild');")
+            conn.commit()
+            print(f"[+] FTS5 indeksi {time.perf_counter() - t_fts:.2f} saniyede güncellendi.")
+
+            conn.execute("PRAGMA journal_mode = DELETE;")
+            conn.execute("PRAGMA synchronous = FULL;")
+            conn.execute("PRAGMA optimize;")
+            conn.commit()
+
+            src_counts = dict(
+                conn.execute("SELECT source, COUNT(*) FROM books GROUP BY source").fetchall()
+            )
+            total_all = sum(src_counts.values())
+            conn.close()
+            db_size_str = format_filesize(str(db_path.stat().st_size))
+            print(f"[+] Güncelleme tamamlandı! Yeni libgen_nonfiction: {rows_inserted:,}")
+            print(f"[+] Kaynak dağılımı: {src_counts} | Toplam: {total_all:,}")
+            print(f"[+] Veritabanı boyutu: {db_size_str} ({db_path})")
+        else:
+            finalize_database(conn)
+            os.replace(tmp_db_path, db_path)
+            db_size_str = format_filesize(str(db_path.stat().st_size))
+            print(f"[+] İşlem tamamlandı! Toplam {rows_inserted:,} kitap kaydedildi.")
+            print(f"[+] Veritabanı boyutu: {db_size_str} ({db_path})")
 
     except Exception:
         conn.close()
-        if tmp_db_path.exists():
+        if not in_place_update and tmp_db_path.exists():
             tmp_db_path.unlink()
         raise
 
