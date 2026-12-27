@@ -20,6 +20,7 @@
   const SOURCE_META = {
     libgen_nonfiction: { label: "LibGen", cls: "source-badge source-libgen" },
     libgen_fiction: { label: "LibGen Fiction", cls: "source-badge source-fiction" },
+    zlibrary: { label: "Z-Library", cls: "source-badge source-zlibrary" },
     gutenberg: { label: "Gutenberg", cls: "source-badge source-gutenberg" },
     archive: { label: "Internet Archive", cls: "source-badge source-archive" },
   };
@@ -45,6 +46,7 @@
     },
     config: {
       book_mirrors: [],
+      zlib_mirrors: [],
       scihub_mirrors: [],
     },
     stats: null,
@@ -92,8 +94,10 @@
     settingsModal: document.getElementById("settings-modal"),
     modalError: document.getElementById("modal-error"),
     bookMirrorsList: document.getElementById("book-mirrors-list"),
+    zlibMirrorsList: document.getElementById("zlib-mirrors-list"),
     scihubMirrorsList: document.getElementById("scihub-mirrors-list"),
     addBookMirrorBtn: document.getElementById("add-book-mirror-btn"),
+    addZlibMirrorBtn: document.getElementById("add-zlib-mirror-btn"),
     addScihubMirrorBtn: document.getElementById("add-scihub-mirror-btn"),
     toast: document.getElementById("toast"),
   };
@@ -247,10 +251,14 @@
     return details;
   }
 
-  function getBookMirrorEntries(md5) {
+  function getBookMirrorEntries(md5, source) {
     if (!md5) return [];
+    const list =
+      source === "zlibrary" && state.config.zlib_mirrors.length > 0
+        ? state.config.zlib_mirrors
+        : state.config.book_mirrors;
     const entries = [];
-    state.config.book_mirrors.forEach((tpl, idx) => {
+    list.forEach((tpl, idx) => {
       const href = buildMirrorUrl(tpl, "md5", md5);
       if (!href) return;
       entries.push({
@@ -311,6 +319,7 @@
     try {
       const cfg = await fetchJson("/api/config");
       state.config.book_mirrors = Array.isArray(cfg.book_mirrors) ? cfg.book_mirrors : [];
+      state.config.zlib_mirrors = Array.isArray(cfg.zlib_mirrors) ? cfg.zlib_mirrors : [];
       state.config.scihub_mirrors = Array.isArray(cfg.scihub_mirrors) ? cfg.scihub_mirrors : [];
     } catch (err) {
       showError(`Ayna ayarları okunamadı: ${err.message}`);
@@ -666,11 +675,12 @@
           actions.appendChild(a);
         }
       } else {
-        const mirrors = getBookMirrorEntries(book.md5);
+        const mirrors = getBookMirrorEntries(book.md5, book.source);
         if (mirrors.length > 0 && book.md5) {
           // Akıllı yönlendirme ana İndir butonu (/api/download/{md5})
+          const dlQuery = book.source === "zlibrary" ? "?source=zlibrary" : "";
           const smartLink = el("a", "btn btn-sm btn-download-primary", "İndir");
-          smartLink.href = `/api/download/${encodeURIComponent(book.md5)}`;
+          smartLink.href = `/api/download/${encodeURIComponent(book.md5)}${dlQuery}`;
           smartLink.target = "_blank";
           smartLink.rel = "noopener noreferrer";
           smartLink.title = "Akıllı yönlendirme — en hızlı çalışan aynaya otomatik yönlendirir";
@@ -759,10 +769,11 @@
           actRow.appendChild(a);
         }
       } else {
-        const mirrors = getBookMirrorEntries(book.md5);
+        const mirrors = getBookMirrorEntries(book.md5, book.source);
         if (mirrors.length > 0 && book.md5) {
+          const dlQuery = book.source === "zlibrary" ? "?source=zlibrary" : "";
           const smartLink = el("a", "btn btn-xs btn-download-primary", "İndir");
-          smartLink.href = `/api/download/${encodeURIComponent(book.md5)}`;
+          smartLink.href = `/api/download/${encodeURIComponent(book.md5)}${dlQuery}`;
           smartLink.target = "_blank";
           smartLink.rel = "noopener noreferrer";
           smartLink.title = "Akıllı yönlendirme — en hızlı çalışan aynaya gider";
@@ -902,31 +913,39 @@
         actions.appendChild(scholarBtn);
       }
 
-      // 3. Sci-Hub ve makale aynaları
+      // 3. Sci-Hub & Anna's Archive SciDB (Akıllı Yönlendirme + Diğer Aynalar)
       if (paper.doi) {
         const isPost2021 = typeof paper.year === "number" && paper.year >= 2021;
+        const paperMirrors = [];
         let hasScihubMirror = false;
 
         state.config.scihub_mirrors.forEach((tpl, idx) => {
           const href = buildMirrorUrl(tpl, "doi", paper.doi);
           if (!href) return;
           const hostLabel = extractHostLabel(tpl, `Ayna ${idx + 1}`);
-          const isScihubHost = hostLabel.toLowerCase().includes("sci-hub");
-          const btnLabel = isScihubHost ? `Sci-Hub (${hostLabel})` : `Ayna (${hostLabel})`;
-          const sciBtn = el("a", "btn btn-xs btn-scihub", btnLabel);
-          sciBtn.href = href;
-          sciBtn.target = "_blank";
-          sciBtn.rel = "noopener noreferrer";
-          if (isScihubHost && isPost2021) {
+          if (hostLabel.toLowerCase().includes("sci-hub")) {
             hasScihubMirror = true;
-            sciBtn.title = "2021 sonrası makaleler Sci-Hub'da bulunmayabilir";
           }
-          actions.appendChild(sciBtn);
+          paperMirrors.push({ href, host: hostLabel });
         });
 
+        if (paperMirrors.length > 0) {
+          const smartPaperBtn = el("a", "btn btn-sm btn-scihub", "Sci-Hub / SciDB İndir");
+          smartPaperBtn.href = `/api/paper/download?doi=${encodeURIComponent(paper.doi)}`;
+          smartPaperBtn.target = "_blank";
+          smartPaperBtn.rel = "noopener noreferrer";
+          smartPaperBtn.title = isPost2021
+            ? "2021 sonrası makaleler Sci-Hub'da bulunmayabilir — Diğer Aynalar menüsünden Anna's Archive SciDB'yi seçebilirsiniz"
+            : "Akıllı yönlendirme — en hızlı çalışan DOI aynasına (veya ilk aynaya) yönlendirir";
+          actions.appendChild(smartPaperBtn);
+
+          actions.appendChild(createOtherMirrorsDropdown(paperMirrors, true));
+        }
+
         if (hasScihubMirror && isPost2021) {
-          const warnHint = el("span", "scihub-warn-hint", "⚠ 2021+ (Sci-Hub'da olmayabilir)");
-          warnHint.title = "2021 sonrası makaleler Sci-Hub'da bulunmayabilir";
+          const warnHint = el("span", "scihub-warn-hint", "⚠ 2021+ (SciDB önerilir)");
+          warnHint.title =
+            "2021 sonrası makaleler Sci-Hub'da bulunmayabilir; Diğer Aynalar menüsünden annas-archive SciDB kullanabilirsiniz";
           actions.appendChild(warnHint);
         }
 
@@ -1095,6 +1114,14 @@
       );
     });
 
+    dom.zlibMirrorsList.innerHTML = "";
+    const zlibList = state.config.zlib_mirrors.length > 0 ? state.config.zlib_mirrors : [""];
+    zlibList.forEach((url) => {
+      dom.zlibMirrorsList.appendChild(
+        createMirrorInputRow(url, "https://annas-archive.org/md5/{md5}")
+      );
+    });
+
     dom.scihubMirrorsList.innerHTML = "";
     const sciList = state.config.scihub_mirrors.length > 0 ? state.config.scihub_mirrors : [""];
     sciList.forEach((url) => {
@@ -1142,7 +1169,7 @@
     const origText = dom.checkMirrorsBtn.textContent;
     dom.checkMirrorsBtn.textContent = "Test ediliyor...";
 
-    [dom.bookMirrorsList, dom.scihubMirrorsList].forEach((container) => {
+    [dom.bookMirrorsList, dom.zlibMirrorsList, dom.scihubMirrorsList].forEach((container) => {
       container.querySelectorAll(".mirror-row").forEach((row) => {
         const input = row.querySelector("input");
         const badge = row.querySelector(".mirror-status");
@@ -1156,6 +1183,7 @@
     try {
       const data = await fetchJson("/api/mirrors/check");
       applyMirrorCheckStatus(dom.bookMirrorsList, data.book_mirrors);
+      applyMirrorCheckStatus(dom.zlibMirrorsList, data.zlib_mirrors);
       applyMirrorCheckStatus(dom.scihubMirrorsList, data.scihub_mirrors);
     } catch (err) {
       dom.modalError.textContent = `Ayna testi başarısız oldu: ${err.message}`;
@@ -1186,6 +1214,7 @@
   async function saveSettings() {
     dom.modalError.classList.add("hidden");
     const bookMirrors = collectMirrorInputs(dom.bookMirrorsList);
+    const zlibMirrors = collectMirrorInputs(dom.zlibMirrorsList);
     const scihubMirrors = collectMirrorInputs(dom.scihubMirrorsList);
 
     dom.saveSettingsBtn.disabled = true;
@@ -1195,6 +1224,7 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           book_mirrors: bookMirrors,
+          zlib_mirrors: zlibMirrors,
           scihub_mirrors: scihubMirrors,
         }),
       });
@@ -1331,6 +1361,12 @@
     dom.addBookMirrorBtn.addEventListener("click", () => {
       dom.bookMirrorsList.appendChild(
         createMirrorInputRow("", "https://libgen.li/ads.php?md5={md5}")
+      );
+    });
+
+    dom.addZlibMirrorBtn.addEventListener("click", () => {
+      dom.zlibMirrorsList.appendChild(
+        createMirrorInputRow("", "https://annas-archive.org/md5/{md5}")
       );
     });
 

@@ -46,8 +46,17 @@ DEFAULT_CONFIG: Dict[str, List[str]] = {
         "https://annas-archive.li/md5/{md5}",
         "https://annas-archive.org/md5/{md5}",
     ],
+    "zlib_mirrors": [
+        "https://annas-archive.org/md5/{md5}",
+        "https://z-library.sk/s/{md5}",
+        "https://singlelogin.re/s/{md5}",
+    ],
     "scihub_mirrors": [
         "https://sci-hub.se/{doi}",
+        "https://sci-hub.st/{doi}",
+        "https://sci-hub.ru/{doi}",
+        "https://annas-archive.li/scidb/{doi}",
+        "https://annas-archive.org/scidb/{doi}",
     ],
 }
 
@@ -93,7 +102,7 @@ SIZE_BYTES_SQL = (
 )
 
 ALLOWED_SORTS = {"relevance", "year_desc", "year_asc", "size_asc", "size_desc"}
-ALLOWED_SOURCES = {"all", "libgen_nonfiction", "libgen_fiction", "gutenberg", "archive"}
+ALLOWED_SOURCES = {"all", "libgen_nonfiction", "libgen_fiction", "zlibrary", "gutenberg", "archive"}
 
 ISO_TO_LANG = {
     "en": "English",
@@ -144,12 +153,14 @@ MIRROR_CACHE_TTL = 600.0
 _mirror_health_cache: Dict[str, Any] = {
     "checked_at": 0.0,
     "book_mirrors": [],
+    "zlib_mirrors": [],
     "scihub_mirrors": [],
 }
 
 
 class MirrorConfig(BaseModel):
     book_mirrors: List[str] = Field(default_factory=list)
+    zlib_mirrors: List[str] = Field(default_factory=list)
     scihub_mirrors: List[str] = Field(default_factory=list)
 
 
@@ -177,6 +188,7 @@ def load_config() -> Dict[str, List[str]]:
         save_config(DEFAULT_CONFIG)
         return {
             "book_mirrors": list(DEFAULT_CONFIG["book_mirrors"]),
+            "zlib_mirrors": list(DEFAULT_CONFIG["zlib_mirrors"]),
             "scihub_mirrors": list(DEFAULT_CONFIG["scihub_mirrors"]),
         }
 
@@ -186,18 +198,23 @@ def load_config() -> Dict[str, List[str]]:
     except (OSError, json.JSONDecodeError):
         return {
             "book_mirrors": list(DEFAULT_CONFIG["book_mirrors"]),
+            "zlib_mirrors": list(DEFAULT_CONFIG["zlib_mirrors"]),
             "scihub_mirrors": list(DEFAULT_CONFIG["scihub_mirrors"]),
         }
 
     book_mirrors = raw.get("book_mirrors", [])
+    zlib_mirrors = raw.get("zlib_mirrors", DEFAULT_CONFIG["zlib_mirrors"])
     scihub_mirrors = raw.get("scihub_mirrors", [])
     if not isinstance(book_mirrors, list):
         book_mirrors = list(DEFAULT_CONFIG["book_mirrors"])
+    if not isinstance(zlib_mirrors, list):
+        zlib_mirrors = list(DEFAULT_CONFIG["zlib_mirrors"])
     if not isinstance(scihub_mirrors, list):
         scihub_mirrors = list(DEFAULT_CONFIG["scihub_mirrors"])
 
     return {
         "book_mirrors": [str(u).strip() for u in book_mirrors if isinstance(u, str) and u.strip()],
+        "zlib_mirrors": [str(u).strip() for u in zlib_mirrors if isinstance(u, str) and u.strip()],
         "scihub_mirrors": [str(u).strip() for u in scihub_mirrors if isinstance(u, str) and u.strip()],
     }
 
@@ -729,6 +746,7 @@ async def _refresh_mirror_health_cache(cfg: Optional[Dict[str, List[str]]] = Non
     """Tüm aynaları paralel test eder ve 10 dakikalık önbelleği günceller."""
     active_cfg = cfg if cfg is not None else load_config()
     book_list = active_cfg.get("book_mirrors", [])
+    zlib_list = active_cfg.get("zlib_mirrors", [])
     scihub_list = active_cfg.get("scihub_mirrors", [])
 
     sample_md5 = _get_sample_md5()
@@ -737,16 +755,19 @@ async def _refresh_mirror_health_cache(cfg: Optional[Dict[str, List[str]]] = Non
         "Accept": "text/html,application/xhtml+xml,*/*;q=0.8",
     }
     async with httpx.AsyncClient(timeout=5.0, follow_redirects=True, headers=headers) as client:
-        book_results, scihub_results = await asyncio.gather(
+        book_results, zlib_results, scihub_results = await asyncio.gather(
             asyncio.gather(*(_probe_single_mirror(client, tpl, sample_md5) for tpl in book_list)),
+            asyncio.gather(*(_probe_single_mirror(client, tpl, sample_md5) for tpl in zlib_list)),
             asyncio.gather(*(_probe_single_mirror(client, tpl, sample_md5) for tpl in scihub_list)),
         )
 
     _mirror_health_cache["checked_at"] = time.monotonic()
     _mirror_health_cache["book_mirrors"] = list(book_results)
+    _mirror_health_cache["zlib_mirrors"] = list(zlib_results)
     _mirror_health_cache["scihub_mirrors"] = list(scihub_results)
     return {
         "book_mirrors": list(book_results),
+        "zlib_mirrors": list(zlib_results),
         "scihub_mirrors": list(scihub_results),
     }
 
@@ -767,39 +788,47 @@ def _build_md5_mirror_url(template: str, md5_lower: str) -> Optional[str]:
 
 
 @app.get("/api/download/{md5}")
-async def smart_download_redirect(md5: str) -> RedirectResponse:
+async def smart_download_redirect(
+    md5: str,
+    source: str = Query(default="libgen", max_length=32),
+) -> RedirectResponse:
     """
     Akıllı Ayna Yönlendirmesi (Smart Redirect):
+    - `source=zlibrary` için `zlib_mirrors`, diğer kitaplar için `book_mirrors` listesini kullanır.
     - 10 dakikalık TTL önbelleğindeki en hızlı aktif aynayı seçer.
     - Seçilen ayna yanıt vermezse (timeout / 404 / 5xx / bağlantı hatası) önbellekte
       devre dışı işaretleyip sıradaki çalışan aynaya otomatik geçer.
     - Tüm aynalar arka plandan erişilemezse (ör. ISS/ağ kısıtı) tarayıcı üzerinden
-      erişim şansı için ilk yapılandırılmış aynaya yedek yönlendirme yapar.
+      erişim şansı için ilk yapılandırılmış aynaya doğrudan 302 yönlendirmesi yapar.
     """
     md5_clean = md5.strip().lower()
     if not MD5_RE.match(md5_clean):
         raise HTTPException(status_code=400, detail="Geçersiz MD5 kodu (32 karakter hex olmalıdır).")
 
+    mirror_key = "zlib_mirrors" if source.strip().lower() == "zlibrary" else "book_mirrors"
     cfg = load_config()
-    configured = [tpl for tpl in cfg.get("book_mirrors", []) if "{md5}" in tpl]
+    configured = [tpl for tpl in cfg.get(mirror_key, []) if "{md5}" in tpl]
+    if not configured and mirror_key == "zlib_mirrors":
+        mirror_key = "book_mirrors"
+        configured = [tpl for tpl in cfg.get("book_mirrors", []) if "{md5}" in tpl]
     if not configured:
         raise HTTPException(
             status_code=503,
-            detail="config.json içinde geçerli bir kitap indirme aynası tanımlı değil.",
+            detail="config.json içinde geçerli bir indirme aynası tanımlı değil.",
         )
 
     now = time.monotonic()
     cache_age = now - float(_mirror_health_cache.get("checked_at") or 0.0)
-    cached_books: List[Dict[str, Any]] = _mirror_health_cache.get("book_mirrors") or []
+    cached_list: List[Dict[str, Any]] = _mirror_health_cache.get(mirror_key) or []
 
     # Önbellek boşsa veya 10 dakikalık TTL dolmuşsa paralel kontrol yap
-    if not cached_books or cache_age > MIRROR_CACHE_TTL:
+    if not cached_list or cache_age > MIRROR_CACHE_TTL:
         refreshed = await _refresh_mirror_health_cache(cfg)
-        cached_books = refreshed["book_mirrors"]
+        cached_list = refreshed[mirror_key]
 
     # Çalışıyor olarak işaretlenenleri gecikme süresine göre en hızlıdan sırala
     healthy_entries = sorted(
-        [e for e in cached_books if e.get("ok") and e.get("template") in configured],
+        [e for e in cached_list if e.get("ok") and e.get("template") in configured],
         key=lambda e: float(e.get("latency_ms") or 99999.0),
     )
 
@@ -852,11 +881,105 @@ async def smart_download_redirect(md5: str) -> RedirectResponse:
     )
 
 
+def _build_doi_mirror_url(template: str, doi_clean: str) -> Optional[str]:
+    if "{doi}" not in template:
+        return None
+    url = template.replace("{doi}", quote(doi_clean, safe="/:._-()"))
+    if not url.startswith(("http://", "https://")):
+        return None
+    return url
+
+
+@app.get("/api/paper/download")
+async def smart_paper_download_redirect(
+    doi: str = Query(..., min_length=3, max_length=256),
+) -> RedirectResponse:
+    """
+    Makale (DOI) için Akıllı Ayna Yönlendirmesi:
+    - 10 dakikalık TTL önbelleğindeki en hızlı aktif DOI aynasını seçer.
+    - Seçilen ayna yanıt vermezse sıradaki çalışan aynaya geçer.
+    - Arka planda ISS engeli nedeniyle tüm aynalar kapalı görünse bile hata döndürmek yerine
+      listenin ilk sırasındaki aynaya (`scihub_mirrors[0]`) doğrudan 302 yönlendirmesi yapar.
+    """
+    doi_clean = normalize_doi(doi)
+    if not doi_clean:
+        raise HTTPException(status_code=400, detail="Geçerli bir DOI numarası sağlanmalıdır.")
+
+    cfg = load_config()
+    configured = [tpl for tpl in cfg.get("scihub_mirrors", []) if "{doi}" in tpl]
+    if not configured:
+        raise HTTPException(
+            status_code=503,
+            detail="config.json içinde geçerli bir makale/Sci-Hub aynası tanımlı değil.",
+        )
+
+    now = time.monotonic()
+    cache_age = now - float(_mirror_health_cache.get("checked_at") or 0.0)
+    cached_list: List[Dict[str, Any]] = _mirror_health_cache.get("scihub_mirrors") or []
+
+    if not cached_list or cache_age > MIRROR_CACHE_TTL:
+        refreshed = await _refresh_mirror_health_cache(cfg)
+        cached_list = refreshed["scihub_mirrors"]
+
+    healthy_entries = sorted(
+        [e for e in cached_list if e.get("ok") and e.get("template") in configured],
+        key=lambda e: float(e.get("latency_ms") or 99999.0),
+    )
+
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) LocalMetaSearch/1.0",
+        "Accept": "text/html,application/xhtml+xml,*/*;q=0.8",
+    }
+
+    if healthy_entries:
+        async with httpx.AsyncClient(timeout=3.5, follow_redirects=True, headers=headers) as client:
+            for entry in healthy_entries:
+                tpl = entry["template"]
+                target_url = _build_doi_mirror_url(tpl, doi_clean)
+                if not target_url:
+                    continue
+                try:
+                    resp = await client.head(target_url)
+                    if resp.status_code in (403, 405, 501):
+                        resp = await client.get(target_url)
+                    if 200 <= resp.status_code < 400:
+                        return RedirectResponse(
+                            url=target_url,
+                            status_code=302,
+                            headers={
+                                "X-Selected-Mirror": str(entry.get("host") or ""),
+                                "Cache-Control": "no-store",
+                            },
+                        )
+                    entry["ok"] = False
+                    entry["message"] = f"Erişilemiyor (HTTP {resp.status_code})"
+                except httpx.RequestError:
+                    entry["ok"] = False
+                    entry["message"] = "Erişilemiyor (Bağlantı/Zaman aşımı)"
+
+    # Tüm aynalar arka plandan kapalı görünse bile scihub_mirrors[0] adresine doğrudan 302 yönlendir
+    fallback_url = _build_doi_mirror_url(configured[0], doi_clean)
+    if not fallback_url:
+        raise HTTPException(status_code=502, detail="Geçerli bir makale ayna adresi oluşturulamadı.")
+
+    fallback_host = urlparse(fallback_url).netloc
+    return RedirectResponse(
+        url=fallback_url,
+        status_code=302,
+        headers={
+            "X-Selected-Mirror": fallback_host,
+            "X-Mirror-Fallback": "true",
+            "Cache-Control": "no-store",
+        },
+    )
+
+
 @app.post("/api/config")
 def api_update_config(payload: MirrorConfig) -> Dict[str, Any]:
     """config.json içindeki ayna ayarlarını doğrular ve kaydeder."""
     validated = {
         "book_mirrors": validate_mirror_list(payload.book_mirrors, "Kitap Aynaları"),
+        "zlib_mirrors": validate_mirror_list(payload.zlib_mirrors, "Z-Library Aynaları"),
         "scihub_mirrors": validate_mirror_list(payload.scihub_mirrors, "Sci-Hub Aynaları"),
     }
     try:
@@ -869,6 +992,7 @@ def api_update_config(payload: MirrorConfig) -> Dict[str, Any]:
     # Ayarlar değişince ayna sağlık önbelleğini sıfırla
     _mirror_health_cache["checked_at"] = 0.0
     _mirror_health_cache["book_mirrors"] = []
+    _mirror_health_cache["zlib_mirrors"] = []
     _mirror_health_cache["scihub_mirrors"] = []
     return {"status": "ok", "config": validated}
 
@@ -947,11 +1071,11 @@ def _query_local_books(
         where_clauses: List[str] = []
         params: List[Any] = []
 
-        if source_clean in ("libgen_nonfiction", "libgen_fiction"):
+        if source_clean in ("libgen_nonfiction", "libgen_fiction", "zlibrary"):
             if has_source:
                 where_clauses.append("b.source = ?")
                 params.append(source_clean)
-            elif source_clean == "libgen_fiction":
+            elif source_clean != "libgen_nonfiction":
                 return {"items": [], "total": 0}
 
         if ext_clean and ext_clean not in ("all", "tümü", "tumu"):
@@ -1021,8 +1145,19 @@ def _query_local_books(
             where_sql = ("WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
             order_sql = build_order_by(sort_clean, use_fts=False)
 
-            count_sql = f"SELECT COUNT(*) AS cnt FROM books b {where_sql}"
-            total = int(conn.execute(count_sql, params).fetchone()["cnt"])
+            cached_stats = _stats_cache.get("data")
+            if not where_clauses and cached_stats and cached_stats.get("db_exists"):
+                total = int(cached_stats["total_books"])
+            elif (
+                len(where_clauses) == 1
+                and where_clauses[0] == "b.source = ?"
+                and cached_stats
+                and source_clean in (cached_stats.get("sources") or {})
+            ):
+                total = int(cached_stats["sources"][source_clean])
+            else:
+                count_sql = f"SELECT COUNT(*) AS cnt FROM books b {where_sql}"
+                total = int(conn.execute(count_sql, params).fetchone()["cnt"])
 
             data_sql = (
                 "SELECT b.id, b.title, b.author, b.year, b.language, "

@@ -707,6 +707,12 @@ body {
   border: 1px solid rgba(236, 72, 153, 0.35);
 }
 
+.source-zlibrary {
+  background: rgba(56, 189, 248, 0.16);
+  color: #38bdf8;
+  border: 1px solid rgba(56, 189, 248, 0.38);
+}
+
 .source-gutenberg {
   background: rgba(16, 185, 129, 0.16);
   color: #34d399;
@@ -721,6 +727,7 @@ body {
 
 [data-theme="light"] .source-libgen { color: #4338ca; }
 [data-theme="light"] .source-fiction { color: #be185d; }
+[data-theme="light"] .source-zlibrary { color: #0284c7; }
 [data-theme="light"] .source-gutenberg { color: #047857; }
 [data-theme="light"] .source-archive { color: #b45309; }
 

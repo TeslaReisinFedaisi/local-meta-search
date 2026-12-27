@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Yerel Meta-Arama — Kitap &amp; Akademik Makale Motoru</title>
-  <link rel="stylesheet" href="/static/style.css?v=6" />
+  <link rel="stylesheet" href="/static/style.css?v=8" />
 </head>
 <body>
   <div class="app-shell">
@@ -101,6 +101,7 @@
               <option value="all">Tümü (Çoklu Kaynak)</option>
               <option value="libgen_nonfiction">LibGen</option>
               <option value="libgen_fiction">LibGen Fiction</option>
+              <option value="zlibrary">Z-Library</option>
               <option value="gutenberg">Gutenberg (Canlı)</option>
               <option value="archive">Internet Archive (Canlı)</option>
             </select>
@@ -241,6 +242,18 @@
           <div id="book-mirrors-list" class="mirror-inputs"></div>
         </div>
 
+        <!-- Z-Library Aynaları -->
+        <div class="mirror-section">
+          <div class="mirror-section-header">
+            <div>
+              <h3>Z-Library Aynaları</h3>
+              <p class="help-text">Z-Library kayıtları için <code>{md5}</code> kullanın (örn: <code>https://annas-archive.org/md5/{md5}</code>)</p>
+            </div>
+            <button id="add-zlib-mirror-btn" class="btn btn-sm btn-secondary" type="button">+ Ayna Ekle</button>
+          </div>
+          <div id="zlib-mirrors-list" class="mirror-inputs"></div>
+        </div>
+
         <!-- Sci-Hub Aynaları -->
         <div class="mirror-section">
           <div class="mirror-section-header">
@@ -267,6 +280,6 @@
   <!-- Bildirim (Toast) -->
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=6"></script>
+  <script src="/static/app.js?v=8"></script>
 </body>
 </html>

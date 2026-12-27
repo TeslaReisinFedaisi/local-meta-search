@@ -18,12 +18,12 @@ Bilgisayarınızda minimum disk alanı kullanarak (kitap dosyalarının kendisin
 ## Özellikler
 
 - **Çoklu Kaynak (Multi-Source) Arama:**
-  - **Yerel SQLite + FTS5:** `LibGen` (Non-Fiction) ve `LibGen Fiction` (Roman/Edebiyat) koleksiyonlarını tek bir `books.db` içinde `source` etiketiyle birlikte indeksler (7,2M+ kitapta milisaniyeler içinde arama).
+  - **Yerel SQLite + FTS5:** `LibGen` (Non-Fiction), `LibGen Fiction` (Roman/Edebiyat) ve `Z-Library` (Türkçe & İngilizce) koleksiyonlarını tek bir `books.db` içinde `source` etiketiyle birlikte indeksler (51M+ kitapta milisaniyeler içinde arama).
   - **Canlı Açık Erişim API'leri (Sıfır Disk Alanı):** **Gutendex (Project Gutenberg)** ve **Internet Archive** üzerinden 4 sn zaman aşımı korumasıyla paralel canlı arama.
-  - **Canlı Akademik Makale Araması (OpenAlex):** Temizlenmiş saf DOI (`10.xxxx/...`), öncelikli yeşil **Açık Erişim PDF (Doğrudan İndir)** butonu, **Google Scholar'da PDF Ara** kısayolu ve 2021+ makaleler için Sci-Hub uyarı ipucu.
-- **Yüksek Hızlı Streaming Aktarıcılar (`import_libgen.py` & `import_fiction.py`):** GB boyutundaki MySQL dökümlerini RAM'e yüklemeden satır satır aktarır. `import_libgen.py`, veritabanında `libgen_fiction` kayıtları varsa onları **silmeden** yalnızca `libgen_nonfiction` sürümünü günceller.
-- **Akıllı Ayna Yönetimi & Otomatik Yedekleme (`/api/download/{md5}` & `/api/mirrors/check`):**
-  - 10 dakikalık TTL önbellekli akıllı yönlendirme, çalışan en hızlı aynayı seçer; 404/5xx/zaman aşımı durumunda sıradaki aynaya geçer; arka plan ISS engeli varsa tarayıcıdaki VPN/bağlantı üzerinden açılması için ilk aynaya doğrudan `302` yönlendirmesi yapar.
+  - **Canlı Akademik Makale Araması (OpenAlex):** Temizlenmiş saf DOI (`10.xxxx/...`), öncelikli yeşil **Açık Erişim PDF (Doğrudan İndir)** butonu, **Google Scholar'da PDF Ara**, akıllı **Sci-Hub / Anna's Archive SciDB** yönlendirmesi (`/api/paper/download`) ve 2021+ makaleler için SciDB yönlendirme ipucu.
+- **Yüksek Hızlı Streaming Aktarıcılar (`import_libgen.py`, `import_fiction.py`, `import_zlib.py`):** GB boyutundaki MySQL dökümlerini ve sıkıştırılmış `.jsonl.seekable.zst` arşivlerini diske açmadan / RAM'e yüklemeden satır satır aktarır; MD5 tekilleştirmesi yapar.
+- **Akıllı Ayna Yönetimi & Otomatik Yedekleme (`/api/download/{md5}`, `/api/paper/download` & `/api/mirrors/check`):**
+  - 10 dakikalık TTL önbellekli akıllı yönlendirme, çalışan en hızlı aynayı seçer; 404/5xx/zaman aşımı durumunda sıradaki aynaya geçer; arka plan ISS engeli varsa tarayıcıdaki VPN/bağlantı üzerinden açılması için ilk aynaya (`book_mirrors[0]` / `zlib_mirrors[0]` / `scihub_mirrors[0]`) doğrudan `302` yönlendirmesi yapar.
   - **Ayarlar → Aynaları Test Et** gerçek bir MD5 ile tam indirme yolunu test ederek sahte/404 dönen siteleri anında ayıklar.
 - **Gelişmiş Filtreleme, Sıralama ve Modern Koyu Arayüz:** Kaynak, Format (`PDF`, `EPUB`, `DJVU`, `MOBI`, `AZW3`), esnek Dil (`Turkish`, `English`, `German`, `French`, `Russian` vb.), Yayın Yılı aralığı (`Min–Max`), 5 sıralama seçeneği, **Kart / Kompakt Liste** görünüm geçişi ve numaralı sayfalama.
 
@@ -36,8 +36,9 @@ local-meta-search/
 ├── app.py               # FastAPI backend (FTS5, OpenAlex, Gutendex, Archive.org, Smart Redirect)
 ├── import_libgen.py     # Streaming Non-Fiction SQL -> SQLite + FTS5 aktarıcı (--sample & koruma modu)
 ├── import_fiction.py    # Streaming LibGen Fiction SQL -> mevcut books.db aktarıcı
-├── config.json          # Özelleştirilebilir kitap ve makale ayna URL şablonları
-├── requirements.txt     # Python bağımlılıkları (fastapi, uvicorn, httpx)
+├── import_zlib.py       # Streaming Z-Library (.jsonl.seekable.zst) -> books.db (yalnızca TR & EN)
+├── config.json          # Özelleştirilebilir kitap, Z-Library ve Sci-Hub/SciDB ayna şablonları
+├── requirements.txt     # Python bağımlılıkları (fastapi, uvicorn, httpx, zstandard)
 ├── LICENSE              # MIT Lisansı
 ├── README.md            # Kurulum, metadata kaynak rehberi ve sorumluluk beyanı
 ├── data/                # İndirilen .sql dump dosyalarının geçici konumu (git'e eklenmez)
@@ -112,7 +113,12 @@ Daha kapsamlı ve güncel **yalnızca metadata (üst veri)** koleksiyonları (Z-
 **Nasıl Kullanılır?**
 1. Yukarıdaki `torrents.md` sayfasındaki tablodan ilgilendiğiniz koleksiyonun `magnet:?xt=...` bağlantısını kopyalayın.
 2. Açık kaynaklı bir BitTorrent istemcisi (ör. [qBittorrent](https://www.qbittorrent.org/) veya [Transmission](https://transmissionbt.com/)) ile magnet bağlantısını açarak yalnızca metadata arşivini bilgisayarınıza indirin.
-3. İndirdiğiniz LibGen SQL dökümlerini `data/` klasörüne çıkarıp `python import_libgen.py` veya `python import_fiction.py` ile `books.db` veritabanına aktarın. *(Not: Anna's Archive `.jsonl.seekable.zst` biçimindeki koleksiyonlar `zstd` ile açılıp aynı 8 sütunlu `books` SQLite şemasına dönüştürülerek eklenebilir.)*
+3. İndirdiğiniz LibGen SQL dökümlerini `data/` klasörüne çıkarıp `python import_libgen.py` veya `python import_fiction.py` ile `books.db` veritabanına aktarın.
+4. **Z-Library (`zlib3_records`, `.jsonl.seekable.zst`) Doğrudan Aktarım:** `torrents.md` listesindeki `zlib3_records` magnet dosyasını `aria2c` veya BitTorrent istemcisiyle `data/zlib/` klasörüne indirdikten sonra **diske açmadan** yalnızca Türkçe ve İngilizce kayıtları (MD5 tekilleştirmesiyle) eklemek için:
+   ```bash
+   python import_zlib.py --cleanup
+   ```
+   *(`--cleanup` parametresi aktarım doğrulandıktan sonra 21.4 GB'lık `.zst` dosyasını otomatik silerek disk alanını boşaltır.)*
 
 > **Teşekkür:** Güncel metadata torrent ve magnet listesini derleyip açık kaynak topluluğuyla paylaştığı için **[@hunterchen7](https://github.com/hunterchen7)**'a ([annas-archive-mcp](https://github.com/hunterchen7/annas-archive-mcp)) teşekkür ederiz!
 
@@ -148,8 +154,17 @@ Tarayıcınızdan açın:
     "https://annas-archive.li/md5/{md5}",
     "https://annas-archive.org/md5/{md5}"
   ],
+  "zlib_mirrors": [
+    "https://annas-archive.org/md5/{md5}",
+    "https://z-library.sk/s/{md5}",
+    "https://singlelogin.re/s/{md5}"
+  ],
   "scihub_mirrors": [
-    "https://sci-hub.se/{doi}"
+    "https://sci-hub.se/{doi}",
+    "https://sci-hub.st/{doi}",
+    "https://sci-hub.ru/{doi}",
+    "https://annas-archive.li/scidb/{doi}",
+    "https://annas-archive.org/scidb/{doi}"
   ]
 }
 ```
@@ -161,7 +176,8 @@ Tarayıcınızdan açın:
 | Metot | Yol | Açıklama |
 | :--- | :--- | :--- |
 | `GET` | `/api/books/search?q=...&source=...&ext=...&lang=...&year_from=...&year_to=...&sort=...&page=1` | Çoklu kaynaklı kitap araması (yerel FTS5 + canlı Gutenberg & Internet Archive) |
-| `GET` | `/api/download/{md5}` | 10 dk TTL önbellekli akıllı ayna yönlendirmesi (otomatik yedek geçişli `302`) |
+| `GET` | `/api/download/{md5}?source=...` | 10 dk TTL önbellekli akıllı kitap/Z-Library ayna yönlendirmesi (otomatik yedek geçişli `302`) |
+| `GET` | `/api/paper/download?doi=...` | 10 dk TTL önbellekli akıllı Sci-Hub / Anna's Archive SciDB yönlendirmesi (otomatik `scihub_mirrors[0]` fallback) |
 | `GET` | `/api/papers/search?q=...&page=1` | OpenAlex API üzerinden canlı akademik makale araması (temiz DOI + Açık Erişim PDF) |
 | `GET` | `/api/config` | Mevcut `config.json` ayna ayarlarını döndürür |
 | `POST` | `/api/config` | `config.json` ayna ayarlarını doğrular, kaydeder ve ayna önbelleğini sıfırlar |

@@ -7,7 +7,16 @@
     "https://annas-archive.li/md5/{md5}",
     "https://annas-archive.org/md5/{md5}"
   ],
+  "zlib_mirrors": [
+    "https://annas-archive.org/md5/{md5}",
+    "https://z-library.sk/s/{md5}",
+    "https://singlelogin.re/s/{md5}"
+  ],
   "scihub_mirrors": [
-    "https://sci-hub.se/{doi}"
+    "https://sci-hub.se/{doi}",
+    "https://sci-hub.st/{doi}",
+    "https://sci-hub.ru/{doi}",
+    "https://annas-archive.li/scidb/{doi}",
+    "https://annas-archive.org/scidb/{doi}"
   ]
 }
