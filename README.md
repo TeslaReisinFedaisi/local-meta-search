@@ -40,6 +40,7 @@ local-meta-search/
 ├── import_libgen.py     # Streaming Non-Fiction SQL -> SQLite + FTS5 aktarıcı (--sample & koruma modu)
 ├── import_fiction.py    # Streaming LibGen Fiction SQL -> mevcut books.db aktarıcı
 ├── import_zlib.py       # Streaming Z-Library (.jsonl.seekable.zst) -> books.db (yalnızca TR & EN)
+├── backup_db.py         # Kompakt zstd veritabanı yedekleme ve tek komutla geri yükleme aracı
 ├── config.json          # Özelleştirilebilir kitap, Z-Library ve Sci-Hub/SciDB ayna şablonları
 ├── requirements.txt     # Python bağımlılıkları (fastapi, uvicorn, httpx, zstandard)
 ├── LICENSE              # MIT Lisansı
@@ -187,6 +188,20 @@ Tarayıcınızdan açın:
 | `POST` | `/api/mirrors/sync-slum?force=true` | `open-slum.org/status.json` üzerinden aktif (`UP`/`PROTECTED`) aynaları otomatik veya manuel senkronize eder |
 | `GET` | `/api/mirrors/check` | Gerçek MD5/DOI yerleştirerek tüm ayna şablonlarının tam indirme yolunu test eder |
 | `GET` | `/api/stats` | Toplam kitap sayısını, kaynak dağılımını, DB boyutunu ve dil/format listesini döndürür |
+
+---
+
+## Veritabanı Yedekleme ve Geri Yükleme (`backup_db.py`)
+
+`books.db` içindeki FTS5 ve ikincil indeksler yeniden üretilebildiği için, [backup_db.py](backup_db.py) yalnızca `books` tablosunu dışa aktarıp çok çekirdekli `zstd` ile sıkıştırır (**~%78 boyut tasarrufu**; ör. `19.0 GB` → `4.1 GB`) ve SHA-256 doğrulama dosyası üretir.
+
+```bash
+# Kompakt yedek oluştur (backups/books_backup_YYYY-MM-DD.db.zst)
+python backup_db.py
+
+# Yedekten geri yükle (tüm indeksler ve FTS5 otomatik yeniden kurulur)
+python backup_db.py --restore backups/books_backup_YYYY-MM-DD.db.zst
+```
 
 ---
 

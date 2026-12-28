@@ -4,9 +4,11 @@ __pycache__/
 .venv/
 venv/
 
-# Veritabanı ve büyük SQL / arşiv dosyaları
+# Veritabanı, yedekler ve büyük SQL / arşiv dosyaları
 books.db
 books.db.tmp
+backups/
+*.db.zst
 data/*.sql
 data/*.sql.gz
 data/*.rar
