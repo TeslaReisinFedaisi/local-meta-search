@@ -106,6 +106,61 @@
 
   let toastTimer = null;
   let yearDebounceTimer = null;
+  let lifecycleWs = null;
+  let lifecyclePingTimer = null;
+  let isPageUnloading = false;
+
+  // --- Yaşam Döngüsü (Tarayıcı Kapatılınca Yerel Sunucuyu Otomatik Kapatma) ---
+
+  function connectLifecycleSocket() {
+    if (isPageUnloading || typeof WebSocket === "undefined") return;
+    try {
+      const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+      const ws = new WebSocket(`${proto}//${window.location.host}/ws/lifecycle`);
+      lifecycleWs = ws;
+
+      ws.addEventListener("open", () => {
+        clearInterval(lifecyclePingTimer);
+        lifecyclePingTimer = setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send("ping");
+          }
+        }, 25000);
+      });
+
+      ws.addEventListener("close", () => {
+        clearInterval(lifecyclePingTimer);
+        if (!isPageUnloading) {
+          setTimeout(connectLifecycleSocket, 2000);
+        }
+      });
+
+      ws.addEventListener("error", () => {
+        try {
+          ws.close();
+        } catch {
+          // yoksay
+        }
+      });
+    } catch {
+      // yoksay
+    }
+  }
+
+  function handlePageUnload() {
+    isPageUnloading = true;
+    clearInterval(lifecyclePingTimer);
+    if (lifecycleWs && lifecycleWs.readyState <= WebSocket.OPEN) {
+      try {
+        lifecycleWs.close(1000, "tab_closed");
+      } catch {
+        // yoksay
+      }
+    }
+  }
+
+  window.addEventListener("pagehide", handlePageUnload);
+  window.addEventListener("beforeunload", handlePageUnload);
 
   // --- Yardımcılar ---
 
@@ -1467,6 +1522,7 @@
   // --- Başlatma ---
 
   async function init() {
+    connectLifecycleSocket();
     initTheme();
     applyViewMode(state.viewMode);
     renderActiveFilterPills();

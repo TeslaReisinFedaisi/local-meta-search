@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import quote, urlparse
 
 import httpx
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -177,9 +177,70 @@ class MirrorConfig(BaseModel):
     scihub_mirrors: List[str] = Field(default_factory=list)
 
 
+# Masaüstü başlatıcı (launch_app.pyw) için tarayıcı kapandığında otomatik kapanma yönetimi
+AUTO_SHUTDOWN_GRACE_SEC = 4.0
+STARTUP_WATCHDOG_SEC = 60.0
+_lifecycle_state: Dict[str, Any] = {
+    "clients": 0,
+    "ever_connected": False,
+    "shutdown_task": None,
+}
+
+
+def _auto_shutdown_enabled() -> bool:
+    return os.environ.get("LMS_AUTO_SHUTDOWN", "").strip() == "1"
+
+
+def _trigger_process_shutdown() -> None:
+    """Uvicorn sunucusunu temiz biçimde durdurur ve arka planda süreç kalmamasını garantiler."""
+    srv = getattr(app.state, "uvicorn_server", None)
+    if srv is not None:
+        srv.should_exit = True
+
+    def _hard_exit() -> None:
+        os._exit(0)
+
+    # Açık HTTP keep-alive bağlantısı kalsa bile 2 sn içinde süreci tamamen sonlandır
+    try:
+        loop = asyncio.get_running_loop()
+        loop.call_later(2.0, _hard_exit)
+    except RuntimeError:
+        _hard_exit()
+
+
+async def _delayed_shutdown(delay: float, require_no_clients: bool = True) -> None:
+    try:
+        await asyncio.sleep(delay)
+        if not require_no_clients or _lifecycle_state["clients"] <= 0:
+            print("[LIFECYCLE] Aktif tarayıcı sekmesi kalmadı — yerel sunucu kapatılıyor...")
+            _trigger_process_shutdown()
+    except asyncio.CancelledError:
+        return
+
+
+def _schedule_shutdown(delay: float) -> None:
+    prev = _lifecycle_state.get("shutdown_task")
+    if prev is not None and not prev.done():
+        prev.cancel()
+    _lifecycle_state["shutdown_task"] = asyncio.create_task(_delayed_shutdown(delay))
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     """Sunucu her açıldığında Open SLUM üzerinden aynaları bir kez otomatik günceller."""
+    watchdog_task = None
+    if _auto_shutdown_enabled():
+        async def _startup_watchdog() -> None:
+            try:
+                await asyncio.sleep(STARTUP_WATCHDOG_SEC)
+                if not _lifecycle_state["ever_connected"] and _lifecycle_state["clients"] <= 0:
+                    print("[LIFECYCLE] Tarayıcı bağlanmadı (60 sn) — sunucu kapatılıyor...")
+                    _trigger_process_shutdown()
+            except asyncio.CancelledError:
+                return
+
+        watchdog_task = asyncio.create_task(_startup_watchdog())
+
     try:
         res = await sync_mirrors_from_slum(force=True, timeout=6.0)
         if res.get("synced"):
@@ -190,6 +251,8 @@ async def lifespan(_app: FastAPI):
     except Exception as exc:
         print(f"[SLUM] Başlangıç senkronizasyonu atlandı (mevcut config.json korundu): {exc}")
     yield
+    if watchdog_task is not None and not watchdog_task.done():
+        watchdog_task.cancel()
 
 
 app = FastAPI(
@@ -1701,6 +1764,34 @@ async def search_papers(
 # Statik dosyaları sun
 if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+@app.websocket("/ws/lifecycle")
+async def websocket_lifecycle(websocket: WebSocket) -> None:
+    """
+    Açık tarayıcı sekmelerini takip eder.
+    Masaüstü başlatıcıyla (LMS_AUTO_SHUTDOWN=1) çalıştırıldığında son sekme
+    kapatıldıktan 4 saniye sonra (F5 yenileme toleransı) sunucuyu tamamen kapatır.
+    """
+    await websocket.accept()
+    _lifecycle_state["clients"] += 1
+    _lifecycle_state["ever_connected"] = True
+    prev = _lifecycle_state.get("shutdown_task")
+    if prev is not None and not prev.done():
+        prev.cancel()
+        _lifecycle_state["shutdown_task"] = None
+
+    try:
+        while True:
+            msg = await websocket.receive_text()
+            if msg == "ping":
+                await websocket.send_text("pong")
+    except (WebSocketDisconnect, Exception):
+        pass
+    finally:
+        _lifecycle_state["clients"] = max(0, int(_lifecycle_state["clients"]) - 1)
+        if _auto_shutdown_enabled() and _lifecycle_state["clients"] <= 0:
+            _schedule_shutdown(AUTO_SHUTDOWN_GRACE_SEC)
 
 
 @app.get("/")

@@ -28,6 +28,7 @@ Bilgisayarınızda minimum disk alanı kullanarak (kitap dosyalarının kendisin
 - **Akıllı Ayna Yönetimi & Otomatik Yedekleme (`/api/download/{md5}`, `/api/paper/download` & `/api/mirrors/check`):**
   - 10 dakikalık TTL önbellekli akıllı yönlendirme, çalışan en hızlı aynayı seçer; 404/5xx/zaman aşımı durumunda sıradaki aynaya geçer; arka plan ISS engeli varsa tarayıcıdaki VPN/bağlantı üzerinden açılması için ilk aynaya (`book_mirrors[0]` / `zlib_mirrors[0]` / `scihub_mirrors[0]`) doğrudan `302` yönlendirmesi yapar.
   - **Ayarlar → Aynaları Test Et** gerçek bir MD5 ile tam indirme yolunu test ederek sahte/404 dönen siteleri anında ayıklar.
+- **Masaüstü Başlatıcı ve Otomatik Kapanma (`launch_app.pyw` & `/ws/lifecycle`):** Windows'ta siyah terminal penceresi açmadan çift tıkla başlatma; `F5` yenilemelerini kesintiye uğratmadan (4 sn tolerans) son tarayıcı sekmesi **X** ile kapatıldığında arka plandaki tüm yerel sunucu süreçlerini otomatik sonlandırma.
 - **Gelişmiş Filtreleme, Sıralama ve Modern Koyu Arayüz:** Kaynak, Format (`PDF`, `EPUB`, `DJVU`, `MOBI`, `AZW3`), esnek Dil (`Turkish`, `English`, `German`, `French`, `Russian` vb.), Yayın Yılı aralığı (`Min–Max`), 5 sıralama seçeneği, **Kart / Kompakt Liste** görünüm geçişi ve numaralı sayfalama.
 
 ---
@@ -41,6 +42,7 @@ local-meta-search/
 ├── import_fiction.py    # Streaming LibGen Fiction SQL -> mevcut books.db aktarıcı
 ├── import_zlib.py       # Streaming Z-Library (.jsonl.seekable.zst) -> books.db (yalnızca TR & EN)
 ├── backup_db.py         # Kompakt zstd veritabanı yedekleme ve tek komutla geri yükleme aracı
+├── launch_app.pyw       # Penceresiz masaüstü başlatıcı (sekme kapanınca otomatik sunucu durdurma)
 ├── config.json          # Özelleştirilebilir kitap, Z-Library ve Sci-Hub/SciDB ayna şablonları
 ├── requirements.txt     # Python bağımlılıkları (fastapi, uvicorn, httpx, zstandard)
 ├── LICENSE              # MIT Lisansı
@@ -49,7 +51,8 @@ local-meta-search/
 └── static/
     ├── index.html       # Tek sayfalık web arayüzü
     ├── style.css        # Modern koyu/aydınlık tema & responsive özel CSS
-    └── app.js           # Arayüz mantığı (Vanilla JavaScript)
+    ├── app.js           # Arayüz mantığı ve WebSocket yaşam döngüsü (Vanilla JavaScript)
+    └── app_icon.ico     # Windows masaüstü kısayolu için uygulama simgesi
 ```
 
 ---
@@ -142,6 +145,25 @@ Tarayıcınızdan açın:
 - **Web Arayüzü:** `http://127.0.0.1:8000` (veya `http://localhost:8000`)
 - **API Dokümantasyonu (Swagger UI):** `http://127.0.0.1:8000/docs`
 
+### Masaüstü Kısayoluyla Tek Tıkla Başlatma (Windows)
+
+Terminal açmadan uygulamayı masaüstünden başlatmak ve son tarayıcı sekmesini kapattığınızda arka plandaki sunucunun otomatik kapanmasını sağlamak için `launch_app.pyw` kullanabilirsiniz:
+
+```powershell
+# Proje klasörü içindeyken masaüstünde kısayol oluşturur
+$proj = (Get-Location).Path
+$shell = New-Object -ComObject WScript.Shell
+$sc = $shell.CreateShortcut("$env:USERPROFILE\Desktop\Yerel Meta-Arama.lnk")
+$sc.TargetPath = "$proj\.venv\Scripts\pythonw.exe"
+$sc.Arguments = "`"$proj\launch_app.pyw`""
+$sc.WorkingDirectory = $proj
+$sc.IconLocation = "$proj\static\app_icon.ico,0"
+$sc.Save()
+```
+
+- **F5 Koruması:** Sayfa yenilendiğinde 4 saniyelik tolerans süresi sayesinde sunucu kapanmaz.
+- **Tam Temizlik:** Açık tüm uygulama sekmeleri kapatıldığında FastAPI sunucusu ve arka plandaki `pythonw.exe` süreci otomatik olarak sonlanır.
+
 ---
 
 ## Ayna (Mirror) Ayarları (`config.json`)
@@ -188,6 +210,7 @@ Tarayıcınızdan açın:
 | `POST` | `/api/mirrors/sync-slum?force=true` | `open-slum.org/status.json` üzerinden aktif (`UP`/`PROTECTED`) aynaları otomatik veya manuel senkronize eder |
 | `GET` | `/api/mirrors/check` | Gerçek MD5/DOI yerleştirerek tüm ayna şablonlarının tam indirme yolunu test eder |
 | `GET` | `/api/stats` | Toplam kitap sayısını, kaynak dağılımını, DB boyutunu ve dil/format listesini döndürür |
+| `WS` | `/ws/lifecycle` | Masaüstü başlatıcı (`LMS_AUTO_SHUTDOWN=1`) modunda son sekme kapandığında sunucuyu otomatik durdurur |
 
 ---
 
