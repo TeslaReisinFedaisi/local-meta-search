@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Yerel Meta-Arama — Kitap &amp; Akademik Makale Motoru</title>
-  <link rel="stylesheet" href="/static/style.css?v=8" />
+  <link rel="stylesheet" href="/static/style.css?v=9" />
 </head>
 <body>
   <div class="app-shell">
@@ -229,6 +229,9 @@
 
       <div class="modal-body">
         <div id="modal-error" class="alert alert-error hidden"></div>
+        <div id="slum-status-bar" class="slum-status-bar">
+          <span id="slum-status-text">Open SLUM (open-slum.org) otomatik ayna senkronizasyonu aktif.</span>
+        </div>
 
         <!-- Kitap Aynaları -->
         <div class="mirror-section">
@@ -268,7 +271,10 @@
       </div>
 
       <div class="modal-footer modal-footer-between">
-        <button id="check-mirrors-btn" class="btn btn-secondary" type="button">Aynaları Test Et</button>
+        <div class="modal-footer-actions">
+          <button id="sync-slum-btn" class="btn btn-secondary" type="button" title="open-slum.org/status.json üzerinden güncel aynaları hemen çek">SLUM'dan Güncelle</button>
+          <button id="check-mirrors-btn" class="btn btn-secondary" type="button">Aynaları Test Et</button>
+        </div>
         <div class="modal-footer-actions">
           <button id="cancel-settings-btn" class="btn btn-secondary" type="button">İptal</button>
           <button id="save-settings-btn" class="btn btn-primary" type="button">Kaydet (config.json)</button>
@@ -280,6 +286,6 @@
   <!-- Bildirim (Toast) -->
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=8"></script>
+  <script src="/static/app.js?v=9"></script>
 </body>
 </html>

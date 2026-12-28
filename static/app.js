@@ -90,7 +90,9 @@
     closeSettingsBtn: document.getElementById("close-settings-btn"),
     cancelSettingsBtn: document.getElementById("cancel-settings-btn"),
     saveSettingsBtn: document.getElementById("save-settings-btn"),
+    syncSlumBtn: document.getElementById("sync-slum-btn"),
     checkMirrorsBtn: document.getElementById("check-mirrors-btn"),
+    slumStatusText: document.getElementById("slum-status-text"),
     settingsModal: document.getElementById("settings-modal"),
     modalError: document.getElementById("modal-error"),
     bookMirrorsList: document.getElementById("book-mirrors-list"),
@@ -313,6 +315,69 @@
       throw new Error(msg);
     }
     return data;
+  }
+
+  function updateSlumStatusBanner(res) {
+    if (!dom.slumStatusText || !res) return;
+    if (res.last_synced_at) {
+      const dt = new Date(res.last_synced_at);
+      const timeStr = isNaN(dt.getTime())
+        ? res.last_synced_at
+        : dt.toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+      const c = res.counts || {};
+      const summary =
+        typeof c.book_mirrors === "number"
+          ? ` (${c.book_mirrors} kitap, ${c.zlib_mirrors || 0} Z-Lib, ${c.scihub_mirrors || 0} makale)`
+          : "";
+      dom.slumStatusText.textContent = `Open SLUM senkronize edildi · ${timeStr}${summary}`;
+    } else if (res.error) {
+      dom.slumStatusText.textContent = `Open SLUM erişilemedi (mevcut ayarlar korunuyor).`;
+    }
+  }
+
+  async function syncMirrorsFromSlum(force = false) {
+    if (force) {
+      dom.modalError.classList.add("hidden");
+      dom.syncSlumBtn.disabled = true;
+      dom.syncSlumBtn.textContent = "SLUM güncelleniyor...";
+    }
+    try {
+      const res = await fetchJson(`/api/mirrors/sync-slum?force=${force ? "true" : "false"}`, {
+        method: "POST",
+      });
+      if (res && res.config) {
+        state.config.book_mirrors = Array.isArray(res.config.book_mirrors) ? res.config.book_mirrors : [];
+        state.config.zlib_mirrors = Array.isArray(res.config.zlib_mirrors) ? res.config.zlib_mirrors : [];
+        state.config.scihub_mirrors = Array.isArray(res.config.scihub_mirrors) ? res.config.scihub_mirrors : [];
+      }
+      updateSlumStatusBanner(res);
+
+      if (force) {
+        renderMirrorEditorLists();
+        const c = res.counts || {};
+        showToast(
+          `SLUM'dan güncel aynalar alındı (${c.book_mirrors || 0} kitap, ${c.zlib_mirrors || 0} Z-Lib, ${c.scihub_mirrors || 0} makale) ✓`
+        );
+      }
+
+      if (res && res.synced) {
+        if (state.activeTab === "books" && state.books.lastResponse) {
+          renderBookResults(state.books.lastResponse);
+        } else if (state.activeTab === "papers" && state.papers.lastResponse) {
+          renderPaperResults(state.papers.lastResponse);
+        }
+      }
+    } catch (err) {
+      if (force) {
+        dom.modalError.textContent = err.message;
+        dom.modalError.classList.remove("hidden");
+      }
+    } finally {
+      if (force) {
+        dom.syncSlumBtn.disabled = false;
+        dom.syncSlumBtn.textContent = "SLUM'dan Güncelle";
+      }
+    }
   }
 
   async function loadConfig() {
@@ -1356,6 +1421,7 @@
     dom.closeSettingsBtn.addEventListener("click", closeSettingsModal);
     dom.cancelSettingsBtn.addEventListener("click", closeSettingsModal);
     dom.saveSettingsBtn.addEventListener("click", saveSettings);
+    dom.syncSlumBtn.addEventListener("click", () => syncMirrorsFromSlum(true));
     dom.checkMirrorsBtn.addEventListener("click", testMirrors);
 
     dom.addBookMirrorBtn.addEventListener("click", () => {
@@ -1406,6 +1472,8 @@
     renderActiveFilterPills();
     bindEvents();
     await Promise.all([loadConfig(), loadStats()]);
+    // Site her açıldığında Open SLUM üzerinden bir kez otomatik ayna kontrolü/güncellemesi yap
+    syncMirrorsFromSlum(false);
     await runBookSearch();
   }
 

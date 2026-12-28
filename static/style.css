@@ -1294,7 +1294,18 @@ body {
 
 .modal-footer-actions {
   display: flex;
-  gap: 0.6rem;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.slum-status-bar {
+  padding: 0.55rem 0.8rem;
+  border-radius: var(--radius-sm);
+  background: var(--info-soft);
+  border: 1px solid color-mix(in srgb, var(--info) 35%, transparent);
+  color: var(--info);
+  font-size: 0.78rem;
+  font-weight: 500;
 }
 
 /* ===== Toast Bildirimi ===== */

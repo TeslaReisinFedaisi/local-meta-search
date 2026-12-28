@@ -6,6 +6,8 @@ Yerel Mini Kitap ve Makale Arama Motoru - FastAPI Backend
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 import json
 import math
 import os
@@ -31,7 +33,9 @@ PER_PAGE = 25
 OPENALEX_WORKS_URL = "https://api.openalex.org/works"
 GUTENDEX_BOOKS_URL = "https://gutendex.com/books/"
 ARCHIVE_SEARCH_URL = "https://archive.org/advancedsearch.php"
+SLUM_STATUS_URL = "https://open-slum.org/status.json"
 LIVE_API_TIMEOUT = 4.0
+SLUM_SYNC_COOLDOWN = 300.0  # Otomatik senkronizasyon için 5 dk soğuma süresi
 OPENALEX_HEADERS = {
     "User-Agent": "LocalMetaSearch/1.0 (http://localhost:8000; open-source-local-client)",
     "Accept": "application/json",
@@ -157,6 +161,15 @@ _mirror_health_cache: Dict[str, Any] = {
     "scihub_mirrors": [],
 }
 
+# Open SLUM otomatik/manuel senkronizasyon durumu
+_slum_sync_state: Dict[str, Any] = {
+    "last_attempt_mono": 0.0,
+    "last_synced_at": None,
+    "slum_generated_at": None,
+    "counts": {},
+    "last_error": None,
+}
+
 
 class MirrorConfig(BaseModel):
     book_mirrors: List[str] = Field(default_factory=list)
@@ -164,10 +177,26 @@ class MirrorConfig(BaseModel):
     scihub_mirrors: List[str] = Field(default_factory=list)
 
 
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Sunucu her açıldığında Open SLUM üzerinden aynaları bir kez otomatik günceller."""
+    try:
+        res = await sync_mirrors_from_slum(force=True, timeout=6.0)
+        if res.get("synced"):
+            print(
+                f"[SLUM] Başlangıç ayna senkronizasyonu tamamlandı: {res.get('counts')} "
+                f"(kaynak: {res.get('slum_generated_at')})"
+            )
+    except Exception as exc:
+        print(f"[SLUM] Başlangıç senkronizasyonu atlandı (mevcut config.json korundu): {exc}")
+    yield
+
+
 app = FastAPI(
     title="Yerel Mini Kitap ve Makale Arama Motoru",
     description="SQLite FTS5 yerel kitap araması ve OpenAlex canlı akademik makale araması.",
-    version="1.0.0",
+    version="2.2.0",
+    lifespan=lifespan,
 )
 
 
@@ -770,6 +799,198 @@ async def _refresh_mirror_health_cache(cfg: Optional[Dict[str, List[str]]] = Non
         "zlib_mirrors": list(zlib_results),
         "scihub_mirrors": list(scihub_results),
     }
+
+
+def _dedupe_preserve_order(items: List[str]) -> List[str]:
+    seen = set()
+    out: List[str] = []
+    for item in items:
+        if item not in seen:
+            seen.add(item)
+            out.append(item)
+    return out
+
+
+def _extract_slum_active_origins(
+    site_obj: Dict[str, Any],
+    *,
+    skip_download_section: bool = True,
+    host_must_contain: Optional[str] = None,
+    host_must_not_prefix: Optional[str] = None,
+) -> List[str]:
+    """
+    Open SLUM site kaydından UP ve PROTECTED durumundaki erişilebilir alan adlarını
+    öncelik sırasına göre (UP -> PROTECTED, core -> supplementary, düşük gecikme) ayıklar.
+    """
+    domains = site_obj.get("domains") or []
+    ranked: List[tuple[int, int, float, str]] = []
+
+    for dom in domains:
+        if not isinstance(dom, dict):
+            continue
+        status = str(dom.get("status") or "").upper()
+        if status not in ("UP", "PROTECTED"):
+            continue
+
+        if skip_download_section and str(dom.get("section") or "").lower() == "download":
+            continue
+
+        raw_url = str(dom.get("url") or "").strip().rstrip("/")
+        parsed = urlparse(raw_url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            continue
+
+        host_l = parsed.netloc.lower()
+        if host_must_contain and host_must_contain not in host_l:
+            continue
+        if host_must_not_prefix and host_l.startswith(host_must_not_prefix):
+            continue
+
+        origin = f"{parsed.scheme}://{parsed.netloc}"
+        status_rank = 0 if status == "UP" else 1
+        role_rank = 0 if str(dom.get("role") or "").lower() == "core" else 1
+        last_check = dom.get("last_check") or {}
+        lat = last_check.get("latency_ms")
+        latency = float(lat) if isinstance(lat, (int, float)) else 99999.0
+        ranked.append((status_rank, role_rank, latency, origin))
+
+    ranked.sort(key=lambda t: (t[0], t[1], t[2]))
+    return _dedupe_preserve_order([item[3] for item in ranked])
+
+
+def parse_slum_mirrors(payload: Dict[str, Any]) -> Dict[str, List[str]]:
+    """Open SLUM status.json çıktısından book_mirrors, zlib_mirrors ve scihub_mirrors şablonlarını üretir."""
+    sites_by_id: Dict[str, Dict[str, Any]] = {}
+    for site in payload.get("sites") or []:
+        if isinstance(site, dict) and site.get("id"):
+            sites_by_id[str(site["id"]).lower()] = site
+
+    libgen_origins = _extract_slum_active_origins(sites_by_id.get("libgen", {}))
+    annas_origins = _extract_slum_active_origins(
+        sites_by_id.get("annas", {}),
+        skip_download_section=True,
+        host_must_not_prefix="software.",
+    )
+    zlib_origins = _extract_slum_active_origins(sites_by_id.get("zlibrary", {}))
+    scihub_origins = _extract_slum_active_origins(
+        sites_by_id.get("scihub", {}),
+        host_must_contain="sci-hub",
+    )
+
+    book_mirrors = _dedupe_preserve_order(
+        [f"{o}/ads.php?md5={{md5}}" for o in libgen_origins]
+        + [f"{o}/md5/{{md5}}" for o in annas_origins]
+    )
+    zlib_mirrors = _dedupe_preserve_order(
+        [f"{o}/md5/{{md5}}" for o in annas_origins]
+        + [f"{o}/s/{{md5}}" for o in zlib_origins]
+    )
+    scihub_mirrors = _dedupe_preserve_order(
+        [f"{o}/{{doi}}" for o in scihub_origins]
+        + [f"{o}/scidb/{{doi}}" for o in annas_origins]
+    )
+
+    return {
+        "book_mirrors": book_mirrors,
+        "zlib_mirrors": zlib_mirrors,
+        "scihub_mirrors": scihub_mirrors,
+    }
+
+
+async def sync_mirrors_from_slum(force: bool = False, timeout: float = 10.0) -> Dict[str, Any]:
+    """
+    https://open-slum.org/status.json kaynağından aktif (UP + PROTECTED) aynaları çekip
+    config.json dosyasını güvenli biçimde günceller. Boş dönen kategoride mevcut aynaları korur.
+    """
+    now_mono = time.monotonic()
+    current_cfg = load_config()
+
+    if not force and _slum_sync_state["last_synced_at"] and (
+        now_mono - float(_slum_sync_state["last_attempt_mono"] or 0.0) < SLUM_SYNC_COOLDOWN
+    ):
+        return {
+            "status": "ok",
+            "synced": False,
+            "skipped_recent": True,
+            "slum_generated_at": _slum_sync_state["slum_generated_at"],
+            "last_synced_at": _slum_sync_state["last_synced_at"],
+            "counts": _slum_sync_state["counts"],
+            "config": current_cfg,
+        }
+
+    _slum_sync_state["last_attempt_mono"] = now_mono
+    headers = {
+        "User-Agent": "LocalMetaSearch/2.2 (http://localhost:8000)",
+        "Accept": "application/json",
+    }
+
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, headers=headers) as client:
+        resp = await client.get(SLUM_STATUS_URL)
+        resp.raise_for_status()
+        payload = resp.json()
+
+    if not isinstance(payload, dict) or not isinstance(payload.get("sites"), list):
+        raise ValueError("Open SLUM yanıtı beklenen JSON biçiminde değil.")
+
+    parsed = parse_slum_mirrors(payload)
+
+    # Boş gelen kategorilerde mevcut çalışan config.json yedeklerini koru
+    merged_cfg = {
+        "book_mirrors": parsed["book_mirrors"] or current_cfg.get("book_mirrors", []),
+        "zlib_mirrors": parsed["zlib_mirrors"] or current_cfg.get("zlib_mirrors", []),
+        "scihub_mirrors": parsed["scihub_mirrors"] or current_cfg.get("scihub_mirrors", []),
+    }
+
+    save_config(merged_cfg)
+
+    # Ayna sağlık önbelleğini sıfırla ki yeni adresler hemen kullanılsın
+    _mirror_health_cache["checked_at"] = 0.0
+    _mirror_health_cache["book_mirrors"] = []
+    _mirror_health_cache["zlib_mirrors"] = []
+    _mirror_health_cache["scihub_mirrors"] = []
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    counts = {
+        "book_mirrors": len(parsed["book_mirrors"]),
+        "zlib_mirrors": len(parsed["zlib_mirrors"]),
+        "scihub_mirrors": len(parsed["scihub_mirrors"]),
+    }
+    _slum_sync_state["last_synced_at"] = now_iso
+    _slum_sync_state["slum_generated_at"] = payload.get("generated_at")
+    _slum_sync_state["counts"] = counts
+    _slum_sync_state["last_error"] = None
+
+    return {
+        "status": "ok",
+        "synced": True,
+        "skipped_recent": False,
+        "slum_generated_at": payload.get("generated_at"),
+        "last_synced_at": now_iso,
+        "counts": counts,
+        "config": merged_cfg,
+    }
+
+
+@app.post("/api/mirrors/sync-slum")
+async def api_sync_slum(force: bool = Query(default=True)) -> Dict[str, Any]:
+    """Open SLUM (open-slum.org/status.json) üzerinden aktif aynaları senkronize eder."""
+    try:
+        return await sync_mirrors_from_slum(force=force)
+    except Exception as exc:
+        _slum_sync_state["last_error"] = str(exc)
+        if not force:
+            return {
+                "status": "error",
+                "synced": False,
+                "skipped_recent": False,
+                "error": f"Open SLUM erişilemedi (mevcut config.json korundu): {exc}",
+                "last_synced_at": _slum_sync_state["last_synced_at"],
+                "config": load_config(),
+            }
+        raise HTTPException(
+            status_code=502,
+            detail=f"Open SLUM (open-slum.org/status.json) üzerinden aynalar çekilemedi: {exc}",
+        ) from exc
 
 
 @app.get("/api/mirrors/check")

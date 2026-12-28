@@ -22,6 +22,9 @@ Bilgisayarınızda minimum disk alanı kullanarak (kitap dosyalarının kendisin
   - **Canlı Açık Erişim API'leri (Sıfır Disk Alanı):** **Gutendex (Project Gutenberg)** ve **Internet Archive** üzerinden 4 sn zaman aşımı korumasıyla paralel canlı arama.
   - **Canlı Akademik Makale Araması (OpenAlex):** Temizlenmiş saf DOI (`10.xxxx/...`), öncelikli yeşil **Açık Erişim PDF (Doğrudan İndir)** butonu, **Google Scholar'da PDF Ara**, akıllı **Sci-Hub / Anna's Archive SciDB** yönlendirmesi (`/api/paper/download`) ve 2021+ makaleler için SciDB yönlendirme ipucu.
 - **Yüksek Hızlı Streaming Aktarıcılar (`import_libgen.py`, `import_fiction.py`, `import_zlib.py`):** GB boyutundaki MySQL dökümlerini ve sıkıştırılmış `.jsonl.seekable.zst` arşivlerini diske açmadan / RAM'e yüklemeden satır satır aktarır; MD5 tekilleştirmesi yapar.
+- **Open SLUM (`open-slum.org`) Otomatik & Manuel Ayna Senkronizasyonu (`POST /api/mirrors/sync-slum`):**
+  - Sunucu açılışında ve site her açıldığında (5 dk soğuma korumasıyla) `https://open-slum.org/status.json` üzerinden dünya genelinde aktif (`UP` ve `PROTECTED`) **LibGen**, **Anna's Archive**, **Z-Library** ve **Sci-Hub** alan adlarını otomatik çekip URL şablonlarına dönüştürerek `config.json` dosyasını günceller.
+  - **Ayarlar** penceresindeki **"SLUM'dan Güncelle"** butonuyla istenen her an tek tıkla manuel senkronizasyon yapılabilir; erişim hatasında veya boş dönen kategoride mevcut `config.json` yedekleri korunur.
 - **Akıllı Ayna Yönetimi & Otomatik Yedekleme (`/api/download/{md5}`, `/api/paper/download` & `/api/mirrors/check`):**
   - 10 dakikalık TTL önbellekli akıllı yönlendirme, çalışan en hızlı aynayı seçer; 404/5xx/zaman aşımı durumunda sıradaki aynaya geçer; arka plan ISS engeli varsa tarayıcıdaki VPN/bağlantı üzerinden açılması için ilk aynaya (`book_mirrors[0]` / `zlib_mirrors[0]` / `scihub_mirrors[0]`) doğrudan `302` yönlendirmesi yapar.
   - **Ayarlar → Aynaları Test Et** gerçek bir MD5 ile tam indirme yolunu test ederek sahte/404 dönen siteleri anında ayıklar.
@@ -120,7 +123,7 @@ Daha kapsamlı ve güncel **yalnızca metadata (üst veri)** koleksiyonları (Z-
    ```
    *(`--cleanup` parametresi aktarım doğrulandıktan sonra 21.4 GB'lık `.zst` dosyasını otomatik silerek disk alanını boşaltır.)*
 
-> **Teşekkür:** Güncel metadata torrent ve magnet listesini derleyip açık kaynak topluluğuyla paylaştığı için **[@hunterchen7](https://github.com/hunterchen7)**'a ([annas-archive-mcp](https://github.com/hunterchen7/annas-archive-mcp)) teşekkür ederiz!
+> **Teşekkür:** Güncel metadata torrent ve magnet listesini derleyip açık kaynak topluluğuyla paylaştığı için **[@hunterchen7](https://github.com/hunterchen7)**'a ([annas-archive-mcp](https://github.com/hunterchen7/annas-archive-mcp)) ve açık ayna durum API'si (`status.json`) için **[Open SLUM](https://open-slum.org/)** projesine teşekkür ederiz!
 
 ---
 
@@ -181,6 +184,7 @@ Tarayıcınızdan açın:
 | `GET` | `/api/papers/search?q=...&page=1` | OpenAlex API üzerinden canlı akademik makale araması (temiz DOI + Açık Erişim PDF) |
 | `GET` | `/api/config` | Mevcut `config.json` ayna ayarlarını döndürür |
 | `POST` | `/api/config` | `config.json` ayna ayarlarını doğrular, kaydeder ve ayna önbelleğini sıfırlar |
+| `POST` | `/api/mirrors/sync-slum?force=true` | `open-slum.org/status.json` üzerinden aktif (`UP`/`PROTECTED`) aynaları otomatik veya manuel senkronize eder |
 | `GET` | `/api/mirrors/check` | Gerçek MD5/DOI yerleştirerek tüm ayna şablonlarının tam indirme yolunu test eder |
 | `GET` | `/api/stats` | Toplam kitap sayısını, kaynak dağılımını, DB boyutunu ve dil/format listesini döndürür |
 

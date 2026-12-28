@@ -1,22 +1,25 @@
 {
   "book_mirrors": [
-    "https://libgen.li/ads.php?md5={md5}",
-    "https://libgen.gs/ads.php?md5={md5}",
-    "https://libgen.la/ads.php?md5={md5}",
     "https://libgen.bz/ads.php?md5={md5}",
-    "https://annas-archive.li/md5/{md5}",
-    "https://annas-archive.org/md5/{md5}"
+    "https://libgen.li/ads.php?md5={md5}",
+    "https://libgen.gl/ads.php?md5={md5}",
+    "https://libgen.vg/ads.php?md5={md5}",
+    "https://libgen.la/ads.php?md5={md5}"
   ],
   "zlib_mirrors": [
-    "https://annas-archive.org/md5/{md5}",
+    "https://z-lib.sk/s/{md5}",
+    "https://1lib.sk/s/{md5}",
     "https://z-library.sk/s/{md5}",
-    "https://singlelogin.re/s/{md5}"
+    "https://go-to-library.sk/s/{md5}",
+    "https://library-access.sk/s/{md5}",
+    "https://z-lib.gl/s/{md5}",
+    "https://z-lib.gd/s/{md5}"
   ],
   "scihub_mirrors": [
-    "https://sci-hub.se/{doi}",
+    "https://sci-hub.su/{doi}",
     "https://sci-hub.st/{doi}",
+    "https://sci-hub.box/{doi}",
     "https://sci-hub.ru/{doi}",
-    "https://annas-archive.li/scidb/{doi}",
-    "https://annas-archive.org/scidb/{doi}"
+    "https://sci-hub.red/{doi}"
   ]
 }
